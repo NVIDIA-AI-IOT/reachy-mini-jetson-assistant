@@ -12,7 +12,8 @@ Configuration is merged in this order:
 4. Secret/environment overrides such as `REACHY_WEB_API_TOKEN`.
 
 Selection priority is `--platform`, `REACHY_PLATFORM`, a custom file's
-`platform.profile`, then the default `orin_nano` profile.
+`platform.profile`, automatic detection of a 64 GB `tegra234` Jetson, then the
+default `orin_nano` profile.
 
 ## Orin Nano
 
@@ -54,14 +55,23 @@ JP7.2 `sm_87` wheel bundle is not compatible with this profile.
 ## Jetson AGX Orin
 
 - Profile: `agx_orin`
-- Status: architecture reserved; implementation intentionally skipped
-- Launcher: `./run_reachy_agx_orin.sh` exits with a clear unsupported message
+- Status: implemented for the shared JetPack 7.2 runtime; device validation is
+  still required on the target Developer Kit
+- JetPack: 7.2 / L4T r39 / Python 3.12 / CUDA 13.2 (`sm_87`), using the same
+  GPU wheels and `latest-jetson-orin` llama.cpp container as Orin Nano
+- Model server: llama.cpp on port 8080
+- Speech: faster-whisper `medium.en` with CUDA FP16
+- Pipeline sizing: 2048 output tokens, 720p camera at 20 FPS; llama.cpp defaults
+  to 8192 context and 4096 MiB prompt cache for VLMs
+- Automatic profile detection: `tegra234` device-tree compatibility plus at
+  least 48 GiB of reported RAM
+- Launcher: `./run_reachy_agx_orin.sh`
+- Setup: [JetPack 7.2](docs/JETPACK_7_2_SETUP.md)
 
-The profile already fits the shared schema and can later define its model
-server, JetPack/CUDA runtime, STT compute type, memory limits, camera node,
-installer, manifest, and production validation. Until those are implemented
-and tested, `Config.require_valid()` rejects the profile before touching the
-robot, microphone, or camera.
+The shared installer and wheel manifest select the Orin `sm_87` CUDA 13.2
+artifacts by exact L4T, Python, and GPU compatibility; they do not depend on
+the Orin product's memory size. For the larger llama.cpp defaults in another
+terminal, set `REACHY_PLATFORM=agx_orin` when invoking `run_llama_cpp.sh`.
 
 ## Custom overrides
 
@@ -82,5 +92,6 @@ llm:
   temperature: 0.1
 ```
 
-Platform profiles must never silently fall back to another device. Unknown or
-unimplemented profiles fail validation explicitly.
+Unknown profiles fail validation explicitly. AGX Orin auto-detection is
+restricted to a `tegra234` device with at least 48 GiB RAM; other Jetsons retain
+the Orin Nano default unless selected explicitly.

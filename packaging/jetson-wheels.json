@@ -4,6 +4,7 @@
     "jp72-l4t39.2-cu13.2-py3.12-sm87": {
       "architecture": "aarch64",
       "l4t": "39.2.0",
+      "l4t_compatible": ["39.2.0", "39.2.1"],
       "cuda": "13.2",
       "python": "3.12",
       "gpu_family": "orin",

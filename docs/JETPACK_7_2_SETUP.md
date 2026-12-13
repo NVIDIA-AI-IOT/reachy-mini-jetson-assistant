@@ -1,12 +1,12 @@
 # JetPack 7.2 Setup (Default)
 
-This is the default installation path for the Reachy Mini Jetson Assistant. The validated tuple is JetPack 7.2 / L4T 39.2.0, Ubuntu 24.04, CUDA 13.2, cuDNN 9, Python 3.12, `aarch64`, and an Orin GPU (`sm_87`). It was tested on an Orin Nano 8GB.
+This is the default installation path for the Reachy Mini Jetson Assistant. The runtime tuple is JetPack 7.2 / L4T 39.2.0 or JetPack 7.2.1 / L4T 39.2.1, Ubuntu 24.04, CUDA 13.2, cuDNN 9, Python 3.12, `aarch64`, and an Orin GPU (`sm_87`). The installer and GPU wheels are shared by Orin Nano and AGX Orin; AGX Orin uses its own larger-memory application and llama.cpp defaults.
 
 > **JetPack 6 users:** keep using the complete [legacy JetPack 6 setup guide](../SETUP.md). Its Python 3.10, CUDA 12.6, and r36 container steps remain supported and are intentionally separate from this path.
 
 ## Before you start
 
-- Flash JetPack 7.2 and confirm the host reports L4T 39.2.0.
+- Flash JetPack 7.2/7.2.1 and confirm the host reports L4T 39.2.0/39.2.1.
 - Install CUDA 13.2 and cuDNN 9; the compatibility check requires CUDA to be present before it changes the Python environment.
 - Install Docker with the NVIDIA container runtime for the llama.cpp VLM.
 - Ensure the account has `sudo` access and internet access for initial package and model downloads.
@@ -14,6 +14,22 @@ This is the default installation path for the Reachy Mini Jetson Assistant. The 
 - Connecting a Reachy Mini Lite is optional for installation and software-only benchmarking, but required for hardware validation.
 
 The setup script installs application dependencies; it does not flash JetPack or configure Docker and the NVIDIA container runtime.
+
+On a 64 GB Jetson AGX Orin Developer Kit, the config loader selects `agx_orin`
+automatically from the `tegra234` device-tree ID and available RAM. You can
+select it explicitly on any host with `REACHY_PLATFORM=agx_orin` or
+`./run_reachy_agx_orin.sh`. This profile uses `medium.en` CUDA FP16, 720p camera
+capture at 20 FPS, and a 2048-token output limit. Start llama.cpp in a separate
+terminal with the profile set to enable its AGX-sized context and prompt cache:
+
+```bash
+REACHY_PLATFORM=agx_orin ./run_llama_cpp.sh /path/to/your-12B-to-26B-model.gguf
+```
+
+For multimodal models, the profile defaults to an 8192-token context and 4096
+MiB prompt cache. These are configurable using `CTX` and `CACHE_RAM`; confirm
+that the selected quantization and concurrent GPU workloads fit the device's
+available unified memory.
 
 ## Recommended installation
 
@@ -34,7 +50,7 @@ Run the non-mutating check before installing anything:
 ./scripts/setup_jetson.sh --check-only
 ```
 
-The check detects architecture, L4T, CUDA, Python, GPU family, and compute capability. It proceeds only when exactly one entry in `packaging/jetson-wheels.json` matches all six values.
+The check detects architecture, L4T, CUDA, Python, GPU family, and compute capability. It proceeds only when exactly one entry in `packaging/jetson-wheels.json` matches all six values. The shared `sm_87` wheel entry explicitly accepts L4T 39.2.0 and 39.2.1.
 
 ### 3. Install the application
 

@@ -54,14 +54,41 @@ def test_thor_profile_applies_validated_overrides(monkeypatch):
     assert config.validation_errors() == []
 
 
-def test_agx_orin_profile_is_architected_but_fails_closed(monkeypatch):
+def test_agx_orin_profile_uses_jp72_orin_runtime_and_validates(monkeypatch):
     _clear_platform_environment(monkeypatch)
     config = Config.load(platform="agx_orin")
 
     assert config.platform.display_name == "Jetson AGX Orin"
-    assert config.platform.implementation_status == "planned"
-    assert config.platform.supported is False
-    assert any("reserved but not implemented" in item for item in config.validation_errors())
+    assert config.platform.implementation_status == "implemented"
+    assert config.platform.supported is True
+    assert config.platform.jetpack == "7.2"
+    assert config.platform.model_server == "llama_cpp"
+    assert config.llm.base_url == "http://localhost:8080"
+    assert config.llm.max_tokens == 2048
+    assert config.stt.model == "medium.en"
+    assert config.stt.compute_type == "float16"
+    assert config.vision.width == 1280
+    assert config.vision.height == 720
+    assert config.vision.capture_fps == 20.0
+    assert config.validation_errors() == []
+
+
+def test_auto_detects_64gb_agx_orin_only(monkeypatch, tmp_path):
+    from app.config import _detect_platform_profile
+
+    compatible = tmp_path / "compatible"
+    meminfo = tmp_path / "meminfo"
+    compatible.write_bytes(b"nvidia,tegra234\0nvidia,p3701-0000\0")
+    meminfo.write_text("MemTotal:       66000000 kB\n", encoding="ascii")
+    assert _detect_platform_profile(compatible, meminfo) == "agx_orin"
+
+    meminfo.write_text("MemTotal:        8000000 kB\n", encoding="ascii")
+    assert _detect_platform_profile(compatible, meminfo) is None
+
+    monkeypatch.setattr("app.config._detect_platform_profile", lambda: "agx_orin")
+    assert Config.load().platform.profile == "agx_orin"
+    monkeypatch.setenv("REACHY_PLATFORM", "orin_nano")
+    assert Config.load().platform.profile == "orin_nano"
 
 
 def test_environment_and_aliases_select_profiles(monkeypatch):

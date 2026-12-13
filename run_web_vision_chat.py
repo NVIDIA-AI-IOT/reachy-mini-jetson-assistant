@@ -44,7 +44,7 @@ from app.stt import STT
 from app.llm import LLM
 from app.tts import create_tts
 from app.camera import Camera
-from app.monitor import get_system_stats, get_jetson_model
+from app.monitor import get_system_stats
 from app.pipeline import (
     SAMPLE_RATE, TTS_BREAKS, MicRecorder, warmup_stt, vad_loop,
     tts_player, load_silero,
@@ -435,7 +435,7 @@ def main():
         daemon=True, name="stats-broadcaster",
     ).start()
 
-    platform_name = get_jetson_model()
+    platform_name = config.platform.display_name
     config_info = {
         "max_tokens": config.llm.max_tokens,
         "temperature": config.llm.temperature,

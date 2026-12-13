@@ -58,6 +58,31 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return merged
 
 
+def _detect_platform_profile(
+    compatible_path: Path = Path("/proc/device-tree/compatible"),
+    meminfo_path: Path = Path("/proc/meminfo"),
+) -> Optional[str]:
+    """Detect the 64 GB AGX Orin Dev Kit without guessing on other Jetsons."""
+    try:
+        compatible = compatible_path.read_bytes().replace(b"\0", b"\n").decode(
+            "ascii", errors="ignore"
+        )
+        meminfo = meminfo_path.read_text(encoding="ascii")
+    except OSError:
+        return None
+
+    if "tegra234" not in compatible:
+        return None
+    for line in meminfo.splitlines():
+        if line.startswith("MemTotal:"):
+            try:
+                total_kib = int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+            return "agx_orin" if total_kib >= 48 * 1024 * 1024 else None
+    return None
+
+
 @dataclass
 class PlatformConfig:
     profile: str = "orin_nano"
@@ -284,13 +309,14 @@ class Config:
             if custom_path != common_path.resolve():
                 custom_data = _read_yaml(custom_path)
 
-        requested = (
-            platform
-            or os.environ.get("REACHY_PLATFORM")
-            or custom_data.get("platform", {}).get("profile")
-            or common_data.get("platform", {}).get("profile")
-            or "orin_nano"
-        )
+        requested = platform or os.environ.get("REACHY_PLATFORM")
+        if not requested:
+            requested = (
+                custom_data.get("platform", {}).get("profile")
+                or _detect_platform_profile()
+                or common_data.get("platform", {}).get("profile")
+                or "orin_nano"
+            )
         canonical = PROFILE_ALIASES.get(str(requested).strip().lower())
         if canonical is None:
             available = ", ".join(cls.available_platforms())
@@ -346,8 +372,8 @@ class Config:
             errors.append("web.port 8000 is reserved for the Reachy daemon")
         if not (1 <= self.web.max_clients <= 16):
             errors.append("web.max_clients must be between 1 and 16")
-        if self.llm.max_tokens < 1 or self.llm.max_tokens > 512:
-            errors.append("llm.max_tokens must be between 1 and 512")
+        if self.llm.max_tokens < 1 or self.llm.max_tokens > 4096:
+            errors.append("llm.max_tokens must be between 1 and 4096")
         if self.guardrails.max_sentences < 1 or self.guardrails.max_sentences > 5:
             errors.append("guardrails.max_sentences must be between 1 and 5")
         if self.guardrails.max_words < 8 or self.guardrails.max_words > 200:

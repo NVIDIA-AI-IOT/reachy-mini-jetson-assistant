@@ -93,3 +93,59 @@ def test_vlm_defaults_disable_reasoning_and_prompt_cache(tmp_path):
     cache_ram_index = docker_args.index("--cache-ram")
     assert docker_args[reasoning_index + 1] == "off"
     assert docker_args[cache_ram_index + 1] == "0"
+
+
+def test_agx_orin_uses_larger_context_and_cache_without_changing_image(tmp_path):
+    launcher, models, fake_bin = _launcher_fixture(tmp_path)
+    model = models / "gemma-4-E2B-it-Q4_K_M.gguf"
+    model.touch()
+    projector = models / "mmproj-F16.gguf"
+    projector.touch()
+
+    result = _run(
+        launcher,
+        fake_bin,
+        model,
+        REACHY_PLATFORM="agx_orin",
+        MMPROJ=str(projector),
+    )
+
+    assert result.returncode == 0, result.stderr
+    docker_args = (launcher.parent / "docker-args.log").read_text().splitlines()
+    assert docker_args[docker_args.index("-c") + 1] == "8192"
+    assert docker_args[docker_args.index("--cache-ram") + 1] == "4096"
+    assert "ghcr.io/nvidia-ai-iot/llama_cpp:latest-jetson-orin" in docker_args
+
+
+def test_agx_orin_launcher_selects_profile_and_forwards_arguments(tmp_path):
+    repo = tmp_path / "repo"
+    python_bin = repo / ".venv" / "bin" / "python"
+    python_bin.parent.mkdir(parents=True)
+    record = tmp_path / "launcher.log"
+    python_bin.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$REACHY_PLATFORM" "$@" > "$LAUNCHER_LOG"\n'
+    )
+    python_bin.chmod(0o755)
+    launcher = repo / "run_reachy_agx_orin.sh"
+    shutil.copy2(ROOT / "run_reachy_agx_orin.sh", launcher)
+
+    env = os.environ.copy()
+    env["LAUNCHER_LOG"] = str(record)
+    result = subprocess.run(
+        [str(launcher), "--port", "9000"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert record.read_text().splitlines() == [
+        "agx_orin",
+        "-u",
+        "run_web_vision_chat.py",
+        "--port",
+        "9000",
+    ]

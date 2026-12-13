@@ -32,7 +32,7 @@
 #   UBATCH=256 ./run_llama_cpp.sh ...          # physical batch (VLM default: 128; text: 512)
 #   RESTART=no ./run_llama_cpp.sh ...          # Docker restart policy (default: unless-stopped)
 #   REASONING=auto ./run_llama_cpp.sh ...       # enable model reasoning (default: off for spoken replies)
-#   CACHE_RAM=256 ./run_llama_cpp.sh ...        # prompt-cache RAM in MiB (default: 0 on 8 GB Jetsons)
+#   CACHE_RAM=256 ./run_llama_cpp.sh ...        # prompt-cache RAM in MiB (AGX Orin default: 4096)
 #   NP=1 ./run_llama_cpp.sh ...                # parallel slots (default: 1, use 1 for VLM)
 #   NAME=my-llm ./run_llama_cpp.sh ...          # custom container name
 #   EMBED=1 ./run_llama_cpp.sh ...              # run as embedding server
@@ -51,7 +51,11 @@ BATCH="${BATCH:-}"
 UBATCH="${UBATCH:-}"
 RESTART="${RESTART:-unless-stopped}"
 REASONING="${REASONING:-off}"
-CACHE_RAM="${CACHE_RAM:-0}"
+if [[ "${REACHY_PLATFORM:-}" == "agx_orin" ]]; then
+    CACHE_RAM="${CACHE_RAM:-4096}"
+else
+    CACHE_RAM="${CACHE_RAM:-0}"
+fi
 NP="${NP:-1}"
 # The old r36.4/cu126 pin is a JetPack 6 image. NVIDIA AI-IOT publishes this
 # Jetson Orin tag for current JetPack releases; override it to pin a digest.
@@ -254,13 +258,25 @@ fi
 # 264 image tokens are decoded in several bounded chunks. Preserve llama.cpp's
 # former text/embedding-sized defaults when no multimodal projector is active.
 if [ -n "$MMPROJ_ARGS" ]; then
-    CTX="${CTX:-1024}"
-    BATCH="${BATCH:-128}"
-    UBATCH="${UBATCH:-128}"
+    if [[ "${REACHY_PLATFORM:-}" == "agx_orin" ]]; then
+        CTX="${CTX:-8192}"
+        BATCH="${BATCH:-512}"
+        UBATCH="${UBATCH:-512}"
+    else
+        CTX="${CTX:-1024}"
+        BATCH="${BATCH:-128}"
+        UBATCH="${UBATCH:-128}"
+    fi
 else
-    CTX="${CTX:-4096}"
-    BATCH="${BATCH:-2048}"
-    UBATCH="${UBATCH:-512}"
+    if [[ "${REACHY_PLATFORM:-}" == "agx_orin" ]]; then
+        CTX="${CTX:-16384}"
+        BATCH="${BATCH:-4096}"
+        UBATCH="${UBATCH:-1024}"
+    else
+        CTX="${CTX:-4096}"
+        BATCH="${BATCH:-2048}"
+        UBATCH="${UBATCH:-512}"
+    fi
 fi
 
 echo "Model : $MODEL_BASE (local)"

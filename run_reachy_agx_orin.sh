@@ -4,6 +4,21 @@
 
 set -euo pipefail
 
-echo "The AGX Orin profile is reserved but not implemented or validated yet." >&2
-echo "Add its runtime installer and model-server launcher before enabling it." >&2
-exit 2
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+venv="${VENV:-$repo/.venv}"
+if [[ -z "${VENV:-}" && ! -x "$venv/bin/python" && -x "$repo/venv/bin/python" ]]; then
+  venv="$repo/venv"
+fi
+
+[[ -x "$venv/bin/python" ]] || {
+  echo "Missing $venv; install the JetPack 7.2 runtime with scripts/setup_jetson.sh." >&2
+  exit 1
+}
+
+export REACHY_PLATFORM=agx_orin
+export REACHY_PRODUCTION_MODE="${REACHY_PRODUCTION_MODE:-false}"
+export PATH="$venv/bin:$PATH"
+export PYTHONUNBUFFERED=1
+
+cd "$repo"
+exec "$venv/bin/python" -u run_web_vision_chat.py "$@"
