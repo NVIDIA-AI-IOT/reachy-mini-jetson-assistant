@@ -61,6 +61,20 @@ def test_no_callbacks_when_tts_produces_no_audio(monkeypatch):
     assert events == []
 
 
+def test_tts_synthesis_errors_are_logged(capsys):
+    class FailedTTS:
+        def synthesize(self, text):
+            return {"audio": None, "error": "model worker unavailable"}
+
+    q = queue.Queue()
+    q.put("hello")
+    q.put(None)
+
+    pipeline.tts_player(FailedTTS(), q)
+
+    assert "TTS synthesis failed: model worker unavailable" in capsys.readouterr().err
+
+
 def test_tts_resolves_live_speaker_for_each_audio_chunk(monkeypatch):
     played_sinks = []
     selected = {"sink": "external-speaker"}

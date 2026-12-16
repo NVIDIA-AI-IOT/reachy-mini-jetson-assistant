@@ -241,6 +241,7 @@ class RAGConfig:
     min_relevance: float = 0.5
     chunk_size: int = 200
     chunk_overlap: int = 20
+    topic_triggers: Dict[str, List[str]] = field(default_factory=dict)
 
 
 @dataclass

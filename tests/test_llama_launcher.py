@@ -117,6 +117,26 @@ def test_agx_orin_uses_larger_context_and_cache_without_changing_image(tmp_path)
     assert "ghcr.io/nvidia-ai-iot/llama_cpp:latest-jetson-orin" in docker_args
 
 
+def test_agx_orin_embedding_server_keeps_small_context_and_no_prompt_cache(tmp_path):
+    launcher, models, fake_bin = _launcher_fixture(tmp_path)
+    model = models / "bge-small-en-v1.5-q8_0.gguf"
+    model.touch()
+
+    result = _run(
+        launcher,
+        fake_bin,
+        model,
+        REACHY_PLATFORM="agx_orin",
+        EMBED="1",
+    )
+
+    assert result.returncode == 0, result.stderr
+    docker_args = (launcher.parent / "docker-args.log").read_text().splitlines()
+    assert docker_args[docker_args.index("-c") + 1] == "4096"
+    assert docker_args[docker_args.index("--cache-ram") + 1] == "0"
+    assert "--embeddings" in docker_args
+
+
 def test_agx_orin_launcher_selects_profile_and_forwards_arguments(tmp_path):
     repo = tmp_path / "repo"
     python_bin = repo / ".venv" / "bin" / "python"

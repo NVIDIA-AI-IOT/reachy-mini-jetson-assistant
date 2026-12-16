@@ -423,8 +423,8 @@ def play_audio(audio: np.ndarray, sample_rate: int, sink: Optional[str] = None):
         p.stdin.close()
         submitted = True
         p.wait(timeout=30)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"Audio playback failed: {exc}", file=sys.stderr, flush=True)
     finally:
         if submitted:
             remaining = expected_duration - (time.monotonic() - started_at)
@@ -447,6 +447,8 @@ def tts_player(
             if text is None:
                 return
             r = tts_obj.synthesize(text)
+            if r.get("error"):
+                print(f"TTS synthesis failed: {r['error']}", file=sys.stderr, flush=True)
             if r.get("audio") is not None:
                 if not audio_started:
                     audio_started = True

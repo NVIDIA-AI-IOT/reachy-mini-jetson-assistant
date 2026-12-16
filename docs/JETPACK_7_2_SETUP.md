@@ -299,6 +299,23 @@ CTX=2048 BATCH=256 UBATCH=256 NP=1 ./run_llama_cpp.sh /path/to/model.gguf
 
 The launcher also defaults to `REASONING=off` so Gemma returns spoken-answer tokens in the OpenAI `content` field instead of spending the 128-token reply budget on `reasoning_content`. `CACHE_RAM=0` disables llama.cpp's server-wide prompt cache, whose multi-gigabyte default is unsafe when VLM, CUDA STT, and CUDA TTS share an 8GB Orin Nano. Both settings remain explicitly overridable for other deployments, for example `REASONING=auto CACHE_RAM=256`.
 
+## Unified assistant on AGX Orin
+
+The AGX Orin profile uses the same direct local llama.cpp API (`/v1/chat/completions`), but captures and attaches one image only for an explicit visual request. Run the vision and embedding servers separately, then start the assistant from the repository root:
+
+```bash
+# Terminal 1: vision-language model on port 8080
+REACHY_PLATFORM=agx_orin NP=1 ./run_llama_cpp.sh /path/to/vision-model.gguf
+
+# Terminal 2: bge-small-en-v1.5 embeddings on port 8081
+REACHY_PLATFORM=agx_orin ./run_llama_embedding.sh /path/to/bge-small-en-v1.5-q8_0.gguf
+
+# Terminal 3: voice assistant and Web UI on port 8090
+python3 unified_AI.py
+```
+
+The assistant supports natural follow-up turns with a five-turn in-memory history. Say “Neutrino, your turn,” “look at this,” or “what do you see” to request a single camera snapshot; the Web UI’s **Look now** button and authenticated `POST /api/vision` endpoint do the same. Ordinary voice turns do not attach images. RAG uses ChromaDB and the local embedding API; AGX defaults to a `0.78` minimum relevance score and configured topic triggers to avoid retrieving unrelated notes for filler.
+
 ## Connected Reachy Mini
 
 The base configuration is the normal JP7.2 connected-hardware profile, so no overlay is required. `config/settings.jp72-reachy.yaml` is an optional, conservative bring-up profile that also disables body assist and scanning.

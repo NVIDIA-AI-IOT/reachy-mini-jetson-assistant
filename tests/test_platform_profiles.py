@@ -67,9 +67,16 @@ def test_agx_orin_profile_uses_jp72_orin_runtime_and_validates(monkeypatch):
     assert config.llm.max_tokens == 2048
     assert config.stt.model == "medium.en"
     assert config.stt.compute_type == "float16"
+    assert config.guardrails.max_words == 200
+    assert config.guardrails.max_sentences == 5
     assert config.vision.width == 1280
     assert config.vision.height == 720
+    assert config.vision.frames == 1
+    assert config.vision.history_turns == 5
     assert config.vision.capture_fps == 20.0
+    assert config.rag.embedding_base_url == "http://localhost:8081"
+    assert config.rag.min_relevance == 0.78
+    assert "cake" in config.rag.topic_triggers
     assert config.validation_errors() == []
 
 

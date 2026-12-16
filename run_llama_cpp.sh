@@ -51,7 +51,7 @@ BATCH="${BATCH:-}"
 UBATCH="${UBATCH:-}"
 RESTART="${RESTART:-unless-stopped}"
 REASONING="${REASONING:-off}"
-if [[ "${REACHY_PLATFORM:-}" == "agx_orin" ]]; then
+if [[ "${REACHY_PLATFORM:-}" == "agx_orin" && "${EMBED:-0}" != "1" ]]; then
     CACHE_RAM="${CACHE_RAM:-4096}"
 else
     CACHE_RAM="${CACHE_RAM:-0}"
@@ -258,7 +258,7 @@ fi
 # 264 image tokens are decoded in several bounded chunks. Preserve llama.cpp's
 # former text/embedding-sized defaults when no multimodal projector is active.
 if [ -n "$MMPROJ_ARGS" ]; then
-    if [[ "${REACHY_PLATFORM:-}" == "agx_orin" ]]; then
+    if [[ "${REACHY_PLATFORM:-}" == "agx_orin" && "${EMBED:-0}" != "1" ]]; then
         CTX="${CTX:-8192}"
         BATCH="${BATCH:-512}"
         UBATCH="${UBATCH:-512}"
@@ -268,7 +268,7 @@ if [ -n "$MMPROJ_ARGS" ]; then
         UBATCH="${UBATCH:-128}"
     fi
 else
-    if [[ "${REACHY_PLATFORM:-}" == "agx_orin" ]]; then
+    if [[ "${REACHY_PLATFORM:-}" == "agx_orin" && "${EMBED:-0}" != "1" ]]; then
         CTX="${CTX:-16384}"
         BATCH="${BATCH:-4096}"
         UBATCH="${UBATCH:-1024}"

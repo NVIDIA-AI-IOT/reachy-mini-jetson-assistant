@@ -18,7 +18,7 @@ A low-latency, fully on-device voice and vision assistant for [Reachy Mini Lite]
 | Platform | Profile | Model server | Status | Setup |
 |----------|---------|--------------|--------|-------|
 | Jetson Orin Nano | `orin_nano` | llama.cpp, port 8080 | JP7.2 default; JP6 legacy overlay | [JP7.2 guide](docs/JETPACK_7_2_SETUP.md), [JP6 guide](SETUP.md) |
-| Jetson AGX Orin | `agx_orin` | Reserved | Architecture only; not runnable | [PLATFORMS.md](PLATFORMS.md) |
+| Jetson AGX Orin 64GB | `agx_orin` | llama.cpp, port 8080 | JP7.2/7.2.1; unified voice/vision/RAG assistant | [JP7.2 guide](docs/JETPACK_7_2_SETUP.md) |
 | Jetson AGX Thor | `thor` | vLLM, port 8001 | Runtime profile implemented | [SETUP_THOR.md](SETUP_THOR.md) |
 
 Shared behavior lives in `config/settings.yaml`; hardware and model-server
@@ -61,6 +61,7 @@ Face tracking and speaking movements are configurable under the `reachy` section
 |------|-------------|-------------|
 | **Vision Chat** | `python3 run_vision_chat.py` | Camera + VLM + voice (terminal only) |
 | **Web Vision Chat** | `python3 run_web_vision_chat.py` | Same as above + browser UI at `:8090` |
+| **Unified Assistant** | `python3 unified_AI.py` | AGX Orin voice chat, on-demand vision, RAG, motion, and Web UI |
 | **Voice Chat** | `python3 run_voice_chat.py` | Text LLM + optional RAG (no camera) |
 | **Text Chat** | `python3 main.py chat -t` | Interactive text chat (no mic/speaker) |
 | **CLI** | `python3 main.py ask "..."` | Single question, one-shot answer |
@@ -76,7 +77,7 @@ Face tracking and speaking movements are configurable under the `reachy` section
 | **VAD** | Silero VAD | CPU | Neural VAD, far better than energy-only |
 | **Camera** | OpenCV V4L2 | CPU | Shared latest-frame buffer, configurable resolution/FPS |
 | **Robot** | Reachy Mini SDK + Pollen recorded moves | USB | 100 Hz layered motion, 15 Hz face tracking, expressive TTS gestures |
-| **RAG** | ChromaDB + llama.cpp | GPU | bge-small-en-v1.5 embeddings (voice chat only) |
+| **RAG** | ChromaDB + llama.cpp | GPU | bge-small-en-v1.5 embeddings on port 8081 |
 | **Web UI** | FastAPI + WebSocket | CPU | Live video, conversation stream, system stats |
 
 ## Prerequisites

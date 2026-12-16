@@ -24,6 +24,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import queue
 import re
 import secrets
 import threading
@@ -229,6 +230,7 @@ def create_app(
     allowed_hosts: Optional[list[str]] = None,
     max_clients: int = 4,
     audit_logger=None,
+    vision_request_callback: Optional[Callable[[], None]] = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
@@ -291,6 +293,30 @@ def create_app(
             {"status": "ready" if status["ready"] else "not_ready", **status},
             status_code=200 if status["ready"] else 503,
         )
+
+    @app.post("/api/vision")
+    async def _request_vision():
+        if vision_request_callback is None:
+            return JSONResponse(
+                {"detail": "on-demand vision is unavailable"},
+                status_code=503,
+            )
+        try:
+            vision_request_callback()
+        except queue.Full:
+            return JSONResponse(
+                {"detail": "assistant request queue is full"},
+                status_code=429,
+            )
+        except Exception as exc:
+            _audit("vision_request_failed", error=str(exc))
+            return JSONResponse(
+                {"detail": "could not queue vision request"},
+                status_code=503,
+            )
+        _audit("vision_request_queued", source="http")
+        broadcaster.send({"type": "vision_request_queued"})
+        return {"accepted": True}
 
     @app.get("/")
     async def _index():
@@ -358,6 +384,31 @@ def create_app(
                         msg = json.loads(data)
                         if msg.get("type") == "ptt":
                             broadcaster.set_ptt(bool(msg.get("active", False)))
+                        elif msg.get("type") == "vision_request":
+                            if vision_request_callback is None:
+                                broadcaster.send({
+                                    "type": "error",
+                                    "message": "On-demand vision is unavailable.",
+                                })
+                            else:
+                                try:
+                                    vision_request_callback()
+                                except queue.Full:
+                                    broadcaster.send({
+                                        "type": "error",
+                                        "message": "Assistant request queue is full.",
+                                    })
+                                except Exception as exc:
+                                    broadcaster.send({
+                                        "type": "error",
+                                        "message": "Could not queue vision request.",
+                                    })
+                                    _audit("vision_request_failed", error=str(exc))
+                                else:
+                                    _audit("vision_request_queued", source="websocket")
+                                    broadcaster.send({
+                                        "type": "vision_request_queued",
+                                    })
                         elif msg.get("type") == "set_speaker":
                             sink_id = msg.get("sink")
                             if isinstance(sink_id, str) and sink_id:
@@ -406,6 +457,7 @@ def start_web_server(
     allowed_hosts: Optional[list[str]] = None,
     max_clients: int = 4,
     audit_logger=None,
+    vision_request_callback: Optional[Callable[[], None]] = None,
 ) -> threading.Thread:
     """Start uvicorn in a daemon thread.  Returns immediately."""
     import uvicorn
@@ -417,6 +469,7 @@ def start_web_server(
         allowed_hosts=allowed_hosts,
         max_clients=max_clients,
         audit_logger=audit_logger,
+        vision_request_callback=vision_request_callback,
     )
 
     def _run():

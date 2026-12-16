@@ -64,6 +64,24 @@ def test_liveness_and_readiness_are_public_but_minimal():
         }
 
 
+def test_authenticated_vision_api_queues_one_snapshot_request():
+    calls = []
+    broadcaster = Broadcaster()
+    app = create_app(
+        broadcaster,
+        api_token=TOKEN,
+        require_auth=True,
+        allowed_hosts=["testserver"],
+        vision_request_callback=lambda: calls.append("request"),
+    )
+    with TestClient(app) as client:
+        assert client.post("/api/vision").status_code == 401
+        response = client.post("/api/vision", headers={"x-api-key": TOKEN})
+        assert response.status_code == 200
+        assert response.json() == {"accepted": True}
+        assert calls == ["request"]
+
+
 def test_websocket_requires_token_and_accepts_bounded_ptt_messages():
     client, _ = _client()
     with client:
@@ -80,6 +98,23 @@ def test_websocket_requires_token_and_accepts_bounded_ptt_messages():
             }
             websocket.send_json({"type": "ptt", "active": True})
             assert websocket.receive_json() == {"type": "ptt_state", "active": True}
+
+
+def test_websocket_can_queue_on_demand_vision():
+    calls = []
+    app = create_app(
+        Broadcaster(),
+        require_auth=False,
+        allowed_hosts=["testserver"],
+        vision_request_callback=lambda: calls.append("request"),
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as websocket:
+            websocket.receive_json()
+            websocket.receive_json()
+            websocket.send_json({"type": "vision_request"})
+            assert websocket.receive_json() == {"type": "vision_request_queued"}
+        assert calls == ["request"]
 
 
 def test_authenticated_volume_control_uses_auto_selected_external_speaker(monkeypatch):
