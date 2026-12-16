@@ -126,6 +126,17 @@ vision:
       content: "Goodbye, see you later!"
   history_turns: 5                     # completed user/assistant turns kept in memory for this app session
 
+face_recognition:
+  enabled: false
+  model_path: "models/face_recognition_sface_2021dec.onnx"
+  gallery_dir: "faces"
+  cache_file: "faces/gallery_embeddings.npz"
+  cosine_threshold: 0.38
+  check_interval_secs: 2.5
+  confirm_hits: 2
+  greeting_cooldown_mins: 30
+  inject_context: true
+
 reachy:
   enabled: true                       # set false to skip robot connection entirely
   spawn_daemon: true

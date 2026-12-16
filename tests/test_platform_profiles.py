@@ -74,6 +74,12 @@ def test_agx_orin_profile_uses_jp72_orin_runtime_and_validates(monkeypatch):
     assert config.vision.frames == 1
     assert config.vision.history_turns == 5
     assert config.vision.capture_fps == 20.0
+    assert config.face_recognition.enabled is True
+    assert config.face_recognition.cosine_threshold == 0.38
+    assert config.face_recognition.check_interval_secs == 2.5
+    assert config.face_recognition.confirm_hits == 2
+    assert config.face_recognition.greeting_cooldown_mins == 30
+    assert config.face_recognition.inject_context is True
     assert config.rag.embedding_base_url == "http://localhost:8081"
     assert config.rag.min_relevance == 0.78
     assert "cake" in config.rag.topic_triggers

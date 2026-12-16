@@ -28,6 +28,7 @@ from app.camera import Camera
 from app.config import Config
 from app.conversation import ConversationHistory
 from app.face_detector import FaceDetector
+from app.face_recognition import FaceRecognitionGallery
 from app.llm import LLM
 from app.pipeline import (
     SAMPLE_RATE,
@@ -66,10 +67,31 @@ class ChatRequest:
     audio: object = None
     text: str = ""
     vision: bool = False
+    greeting_name: Optional[str] = None
 
 
 def _wants_vision(text: str) -> bool:
     return bool(_VISION_REQUEST.search(text))
+
+
+def _safe_person_name(name: str) -> str:
+    allowed_punctuation = " '-"
+    cleaned = "".join(
+        char if char.isalnum() or char in allowed_punctuation else " "
+        for char in name
+    )
+    return " ".join(cleaned.split())[:64]
+
+
+def _augment_with_visual_context(prompt: str, names: tuple[str, ...]) -> str:
+    safe_names = [_safe_person_name(name) for name in names]
+    safe_names = [name for name in safe_names if name]
+    if not safe_names:
+        return prompt
+    return (
+        f"{prompt}\n\n[Visual context — currently in view: "
+        f"{', '.join(safe_names)}]"
+    )
 
 
 def _rag_queries(text: str, topic_triggers: dict[str, list[str]]) -> list[str]:
@@ -214,6 +236,11 @@ def _respond(
                 "stage": "listening" if broadcaster.ptt_active else "muted",
             })
             return
+    elif request.greeting_name:
+        greeting_name = _safe_person_name(request.greeting_name)
+        if not greeting_name:
+            raise ValueError("proactive greeting has an invalid person label")
+        text = f"Give {greeting_name} a brief, warm greeting by name."
 
     should_capture = request.vision or _wants_vision(text)
     if should_capture:
@@ -230,17 +257,27 @@ def _respond(
     else:
         frames = []
 
-    broadcaster.send({
-        "type": "transcript",
-        "text": text,
-        "stt_time": round(dt_stt, 2) if dt_stt else None,
-        "duration": None,
-    })
-    print(f'  User ({request.source}): "{text}"', flush=True)
+    if request.greeting_name:
+        console.print("[dim]Proactive greeting queued for speech.[/dim]")
+    else:
+        broadcaster.send({
+            "type": "transcript",
+            "text": text,
+            "stt_time": round(dt_stt, 2) if dt_stt else None,
+            "duration": None,
+        })
+        print(f'  User ({request.source}): "{text}"', flush=True)
 
-    prompt, retrieved_count = _augment_with_rag(
-        text, rag, config.rag.topic_triggers
-    )
+    if request.greeting_name:
+        prompt, retrieved_count = text, 0
+    else:
+        prompt, retrieved_count = _augment_with_rag(
+            text, rag, config.rag.topic_triggers
+        )
+    if config.face_recognition.inject_context and tracker is not None:
+        prompt = _augment_with_visual_context(
+            prompt, tracker.visible_recognized_names
+        )
     audit.write(
         "rag_retrieval",
         source=request.source,
@@ -310,8 +347,9 @@ def _respond(
     elapsed = time.perf_counter() - started
     if not response_text:
         raise RuntimeError("local model returned no response")
-    history.add_turn(text, response_text)
-    audit.write("conversation_history_updated", turns=history.turn_count)
+    if not request.greeting_name:
+        history.add_turn(text, response_text)
+        audit.write("conversation_history_updated", turns=history.turn_count)
     print()
     if first_token_at is not None:
         ttft = first_token_at - started
@@ -368,11 +406,14 @@ def main() -> None:
     llm = None
     tts = None
     face_detector = None
+    face_recognition = None
     tracker = None
     movement_manager = None
     speaking_mover = None
     worker = None
     exit_code = 0
+    recognition_busy = threading.Event()
+    recognition_lock = threading.Lock()
 
     def handle_shutdown_signal(_signum, _frame) -> None:
         raise KeyboardInterrupt
@@ -385,6 +426,24 @@ def main() -> None:
             text="Look at this and describe what you see.",
             vision=True,
         ))
+
+    def enqueue_greeting(name: str) -> bool:
+        safe_name = _safe_person_name(name)
+        if not safe_name:
+            audit.write("proactive_greeting_skipped", reason="invalid_person_label")
+            return False
+        try:
+            request_queue.put_nowait(
+                ChatRequest(source="greeting", greeting_name=safe_name)
+            )
+            audit.write("proactive_greeting_queued")
+            return True
+        except queue.Full:
+            console.print(
+                "[yellow]A proactive greeting was deferred because the assistant is busy.[/yellow]"
+            )
+            audit.write("proactive_greeting_queue_full")
+            return False
 
     try:
         console.print(Panel.fit(
@@ -413,6 +472,32 @@ def main() -> None:
         if reachy is not None and config.reachy.face_tracking:
             face_detector = FaceDetector()
             if face_detector.load():
+                if config.face_recognition.enabled:
+                    repo_root = Path(__file__).resolve().parent
+
+                    def resolve_path(value: str) -> Path:
+                        path = Path(value).expanduser()
+                        return path if path.is_absolute() else repo_root / path
+
+                    gallery = FaceRecognitionGallery(
+                        face_detector,
+                        model_path=resolve_path(config.face_recognition.model_path),
+                        gallery_dir=resolve_path(config.face_recognition.gallery_dir),
+                        cache_file=resolve_path(config.face_recognition.cache_file),
+                        cosine_threshold=config.face_recognition.cosine_threshold,
+                    )
+                    if gallery.load():
+                        face_recognition = gallery
+                        console.print(
+                            f"  SFace recognition: {gallery.reference_count} "
+                            "reference photo(s), checked on entry and every "
+                            f"{config.face_recognition.check_interval_secs:g}s"
+                        )
+                    else:
+                        console.print(
+                            "  [yellow]SFace recognition unavailable; "
+                            "continuing with YuNet tracking only[/yellow]"
+                        )
                 movement_manager = MovementManager(
                     reachy,
                     antenna_rest_position=config.reachy.antenna_rest_position,
@@ -466,6 +551,17 @@ def main() -> None:
                     scan_speed_deg_per_sec=(
                         config.reachy.tracking_scan_speed_deg_per_sec
                     ),
+                    recognizer=face_recognition,
+                    recognition_check_interval_secs=(
+                        config.face_recognition.check_interval_secs
+                    ),
+                    recognition_confirm_hits=config.face_recognition.confirm_hits,
+                    recognition_busy=recognition_busy.is_set,
+                    recognition_lock=recognition_lock,
+                    greeting_cooldown_secs=(
+                        config.face_recognition.greeting_cooldown_mins * 60
+                    ),
+                    on_greeting=enqueue_greeting,
                 )
                 tracker.start()
                 console.print("  YuNet face tracking active")
@@ -627,6 +723,9 @@ def main() -> None:
                 except queue.Empty:
                     continue
                 try:
+                    recognition_busy.set()
+                    with recognition_lock:
+                        pass
                     _respond(
                         request,
                         config=config,
@@ -660,6 +759,7 @@ def main() -> None:
                         "stage": "listening" if broadcaster.ptt_active else "muted",
                     })
                 finally:
+                    recognition_busy.clear()
                     mic.resume()
                     request_queue.task_done()
 
@@ -727,7 +827,7 @@ def main() -> None:
                 reachy.disable_motors()
             except Exception as exc:
                 console.print(f"[yellow]Reachy shutdown failed: {exc}[/yellow]")
-        for component in (stt, llm, tts, face_detector):
+        for component in (stt, llm, tts, face_detector, face_recognition):
             if component is not None:
                 try:
                     component.unload()

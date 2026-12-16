@@ -16,6 +16,9 @@ ENV/
 # Models (large binary files — auto-downloaded at runtime)
 models/
 
+# Personal face photos and their local embedding cache
+faces/
+
 # TTS voice models (large binary files — auto-downloaded at runtime)
 voices/
 

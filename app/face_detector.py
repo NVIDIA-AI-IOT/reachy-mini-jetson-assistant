@@ -139,6 +139,11 @@ class FaceDetector:
         Returns (x1, y1, x2, y2) in the original frame's pixel coordinates,
         or None. Detection runs on a downscaled copy for speed. Thread-safe.
         """
+        faces = self.detect_all(frame)
+        return _pick_best_face(faces)
+
+    def detect_all(self, frame: np.ndarray) -> Optional[np.ndarray]:
+        """Return all YuNet Nx15 detections in original-frame coordinates."""
         if self._detector is None or frame is None:
             return None
         h, w = frame.shape[:2]
@@ -154,11 +159,11 @@ class FaceDetector:
             self._detector.setInputSize((sw, sh))
             _, faces = self._detector.detect(small)
 
-        box = _pick_best_face(faces)
-        if box is None or scale >= 1.0:
-            return box
-        inv = 1.0 / scale
-        return (int(box[0] * inv), int(box[1] * inv), int(box[2] * inv), int(box[3] * inv))
+        if faces is None or len(faces) == 0 or scale >= 1.0:
+            return faces
+        faces = faces.copy()
+        faces[:, :14] *= 1.0 / scale
+        return faces
 
     def health_check(self) -> bool:
         return self._detector is not None

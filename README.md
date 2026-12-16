@@ -49,6 +49,15 @@ The recommended Web Vision Chat mode combines face tracking and speaking gesture
 
 YuNet-based face tracking gently frames the user with bounded head/body motion, searches when no face is visible, and holds still once the face is good enough for stable VLM capture.
 
+On the AGX Orin unified assistant, optional SFace recognition reuses YuNet's
+face rows and runs only on face entry or at the configured interval. Add
+reference photos (with each person's permission) under
+`faces/<PersonName>/`; the SFace model downloads on first enabled startup.
+The photos, local embedding cache, and downloaded model are ignored by Git.
+Only reference photos are read from disk: live camera frames stay in memory.
+Names are used for cooldown-limited greetings and, when enabled, as context in
+voice and chat turns.
+
 ### Speaking Movements
 
 Speaking gestures use curated Pollen Robotics movements, synced with TTS playback and blended with live face tracking so Reachy keeps attending to the user.
@@ -245,6 +254,7 @@ Unset `REACHY_ASSISTANT_CONFIG` to return to the selected platform's normal conf
 | `audio` | Sample rate, input device |
 | `vad` | Silero threshold, silence duration, utterance filters |
 | `vision` | Camera resolution, capture FPS, frames per query, VLM system prompt, few-shot examples |
+| `face_recognition` | Local SFace model, private reference-photo gallery, match threshold, check interval, greeting cooldown, and prompt context |
 | `reachy` | Robot connection, daemon behavior, horizontal/vertical tracking, scan/reacquisition, capture settling, and speaking movements |
 | `web` | UI FPS, host, port |
 | `rag` | Embedding backend, knowledge directory, retrieval settings |
@@ -265,6 +275,7 @@ reachy-mini-jetson-assistant/
 │   ├── tts_worker.py        # TTS subprocess (Kokoro + GPL deps, isolated)
 │   ├── camera.py            # USB webcam ring buffer (OpenCV, V4L2)
 │   ├── face_detector.py     # YuNet face detection (OpenCV CPU)
+│   ├── face_recognition.py  # SFace gallery embeddings and in-memory matching
 │   ├── face_tracker.py      # 15 Hz horizontal/vertical visual tracking
 │   ├── movement_manager.py  # Single-writer 100 Hz layered motion controller
 │   ├── speaking_movements.py # Curated official Pollen TTS gestures

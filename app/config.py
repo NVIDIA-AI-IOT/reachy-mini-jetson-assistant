@@ -183,6 +183,19 @@ class VisionConfig:
 
 
 @dataclass
+class FaceRecognitionConfig:
+    enabled: bool = False
+    model_path: str = "models/face_recognition_sface_2021dec.onnx"
+    gallery_dir: str = "faces"
+    cache_file: str = "faces/gallery_embeddings.npz"
+    cosine_threshold: float = 0.38
+    check_interval_secs: float = 2.5
+    confirm_hits: int = 2
+    greeting_cooldown_mins: float = 30.0
+    inject_context: bool = True
+
+
+@dataclass
 class ReachyConfig:
     enabled: bool = True
     spawn_daemon: bool = True
@@ -267,6 +280,7 @@ _SECTIONS = [
     ("audio", "audio", AudioConfig),
     ("vad", "vad", VADConfig),
     ("vision", "vision", VisionConfig),
+    ("face_recognition", "face_recognition", FaceRecognitionConfig),
     ("reachy", "reachy", ReachyConfig),
     ("rag", "rag", RAGConfig),
     ("web", "web", WebConfig),
@@ -284,6 +298,7 @@ class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     vad: VADConfig = field(default_factory=VADConfig)
     vision: VisionConfig = field(default_factory=VisionConfig)
+    face_recognition: FaceRecognitionConfig = field(default_factory=FaceRecognitionConfig)
     reachy: ReachyConfig = field(default_factory=ReachyConfig)
     rag: RAGConfig = field(default_factory=RAGConfig)
     web: WebConfig = field(default_factory=WebConfig)
@@ -381,6 +396,14 @@ class Config:
             errors.append("guardrails.max_words must be between 8 and 200")
         if self.vision.history_turns < 0 or self.vision.history_turns > 20:
             errors.append("vision.history_turns must be between 0 and 20")
+        if not (0.0 <= self.face_recognition.cosine_threshold <= 1.0):
+            errors.append("face_recognition.cosine_threshold must be between 0 and 1")
+        if self.face_recognition.check_interval_secs <= 0:
+            errors.append("face_recognition.check_interval_secs must be positive")
+        if self.face_recognition.confirm_hits < 1:
+            errors.append("face_recognition.confirm_hits must be at least 1")
+        if self.face_recognition.greeting_cooldown_mins < 0:
+            errors.append("face_recognition.greeting_cooldown_mins cannot be negative")
         if not (0 <= self.audio.playback_tail_quiet_ms <= 1000):
             errors.append("audio.playback_tail_quiet_ms must be between 0 and 1000")
         if not (0 <= self.audio.playback_tail_max_wait_ms <= 3000):
