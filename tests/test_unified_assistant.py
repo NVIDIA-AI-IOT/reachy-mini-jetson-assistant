@@ -35,6 +35,15 @@ def test_filler_skips_generic_rag_but_topic_trigger_searches():
     ]
 
 
+def test_speaker_id_is_added_to_rag_search_queries():
+    assert _rag_queries("Okay", {}, speaker_id="Alice") == ["Alice"]
+    assert _rag_queries("Can you explain baking?", {"cake": ["baking"]}, "Alice") == [
+        "Can you explain baking?",
+        "Alice",
+        "cake",
+    ]
+
+
 def test_topic_retrieval_adds_notes_without_losing_user_question():
     retriever = FakeRetriever()
 

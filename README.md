@@ -87,7 +87,11 @@ Face tracking and speaking movements are configurable under the `reachy` section
 | **Camera** | OpenCV V4L2 | CPU | Shared latest-frame buffer, configurable resolution/FPS |
 | **Robot** | Reachy Mini SDK + Pollen recorded moves | USB | 100 Hz layered motion, 15 Hz face tracking, expressive TTS gestures |
 | **RAG** | ChromaDB + llama.cpp | GPU | bge-small-en-v1.5 embeddings on port 8081 |
+| **Speaker ID** | WeSpeaker ECAPA ONNX | CPU | AGX Orin unified assistant; explicit enrollment only |
 | **Web UI** | FastAPI + WebSocket | CPU | Live video, conversation stream, system stats |
+
+AGX Orin speaker identification setup, model selection, and explicit
+port-8090 enrollment are documented in [docs/WESPEAKER.md](docs/WESPEAKER.md).
 
 ## Prerequisites
 

@@ -196,6 +196,20 @@ class FaceRecognitionConfig:
 
 
 @dataclass
+class WeSpeakerConfig:
+    enabled: bool = False
+    provider: str = "cpu"
+    model_variant: str = "c512"
+    model_path: str = "models/voxceleb_ECAPA512.onnx"
+    sample_rate: int = 16000
+    num_mel_bins: int = 80
+    embedding_dim: int = 192
+    cosine_threshold: float = 0.65
+    collection_name: str = "speaker_voices"
+    model_tag: str = "wespeaker-ecapa512-v1"
+
+
+@dataclass
 class ReachyConfig:
     enabled: bool = True
     spawn_daemon: bool = True
@@ -281,6 +295,7 @@ _SECTIONS = [
     ("vad", "vad", VADConfig),
     ("vision", "vision", VisionConfig),
     ("face_recognition", "face_recognition", FaceRecognitionConfig),
+    ("wespeaker", "wespeaker", WeSpeakerConfig),
     ("reachy", "reachy", ReachyConfig),
     ("rag", "rag", RAGConfig),
     ("web", "web", WebConfig),
@@ -299,6 +314,7 @@ class Config:
     vad: VADConfig = field(default_factory=VADConfig)
     vision: VisionConfig = field(default_factory=VisionConfig)
     face_recognition: FaceRecognitionConfig = field(default_factory=FaceRecognitionConfig)
+    wespeaker: WeSpeakerConfig = field(default_factory=WeSpeakerConfig)
     reachy: ReachyConfig = field(default_factory=ReachyConfig)
     rag: RAGConfig = field(default_factory=RAGConfig)
     web: WebConfig = field(default_factory=WebConfig)
@@ -398,6 +414,22 @@ class Config:
             errors.append("vision.history_turns must be between 0 and 20")
         if not (0.0 <= self.face_recognition.cosine_threshold <= 1.0):
             errors.append("face_recognition.cosine_threshold must be between 0 and 1")
+        if self.wespeaker.provider != "cpu":
+            errors.append("wespeaker.provider must be 'cpu'")
+        if self.wespeaker.model_variant not in {"c512", "c1024"}:
+            errors.append("wespeaker.model_variant must be 'c512' or 'c1024'")
+        if self.wespeaker.sample_rate != 16000:
+            errors.append("wespeaker.sample_rate must be 16000")
+        if self.wespeaker.num_mel_bins != 80:
+            errors.append("wespeaker.num_mel_bins must be 80")
+        if self.wespeaker.embedding_dim < 1:
+            errors.append("wespeaker.embedding_dim must be positive")
+        if not (0.0 <= self.wespeaker.cosine_threshold <= 1.0):
+            errors.append("wespeaker.cosine_threshold must be between 0 and 1")
+        if not self.wespeaker.collection_name.strip():
+            errors.append("wespeaker.collection_name must not be empty")
+        if not self.wespeaker.model_tag.strip():
+            errors.append("wespeaker.model_tag must not be empty")
         if self.face_recognition.check_interval_secs <= 0:
             errors.append("face_recognition.check_interval_secs must be positive")
         if self.face_recognition.confirm_hits < 1:

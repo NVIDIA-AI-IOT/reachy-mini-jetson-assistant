@@ -231,6 +231,7 @@ def create_app(
     max_clients: int = 4,
     audit_logger=None,
     vision_request_callback: Optional[Callable[[], None]] = None,
+    speaker_enroll_callback: Optional[Callable[[str], dict]] = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
@@ -317,6 +318,52 @@ def create_app(
         _audit("vision_request_queued", source="http")
         broadcaster.send({"type": "vision_request_queued"})
         return {"accepted": True}
+
+    @app.post("/api/speakers/enroll")
+    async def _enroll_speaker(request: Request):
+        if speaker_enroll_callback is None:
+            return JSONResponse(
+                {"detail": "speaker enrollment is unavailable"},
+                status_code=503,
+            )
+        try:
+            payload = await request.json()
+        except ValueError:
+            return JSONResponse(
+                {"detail": "request body must be valid JSON"}, status_code=400
+            )
+        if not isinstance(payload, dict):
+            return JSONResponse(
+                {"detail": "request body must be a JSON object"}, status_code=400
+            )
+        person_id = payload.get("person_id")
+        if not isinstance(person_id, str) or not person_id.strip():
+            return JSONResponse(
+                {"detail": "person_id is required"},
+                status_code=422,
+            )
+        if len(person_id.strip()) > 64:
+            return JSONResponse(
+                {"detail": "person_id must contain at most 64 characters"},
+                status_code=422,
+            )
+        try:
+            result = await asyncio.to_thread(
+                speaker_enroll_callback, person_id.strip()
+            )
+        except ValueError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=422)
+        except RuntimeError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=503)
+        except Exception as exc:
+            _audit("speaker_enrollment_failed", error=str(exc))
+            return JSONResponse(
+                {"detail": "speaker enrollment failed; check the assistant log"},
+                status_code=503,
+            )
+        _audit("speaker_enrolled", model_tag=result.get("model_tag"))
+        broadcaster.send({"type": "speaker_enrolled", **result})
+        return {"enrolled": True, **result}
 
     @app.get("/")
     async def _index():
@@ -458,6 +505,7 @@ def start_web_server(
     max_clients: int = 4,
     audit_logger=None,
     vision_request_callback: Optional[Callable[[], None]] = None,
+    speaker_enroll_callback: Optional[Callable[[str], dict]] = None,
 ) -> threading.Thread:
     """Start uvicorn in a daemon thread.  Returns immediately."""
     import uvicorn
@@ -470,6 +518,7 @@ def start_web_server(
         max_clients=max_clients,
         audit_logger=audit_logger,
         vision_request_callback=vision_request_callback,
+        speaker_enroll_callback=speaker_enroll_callback,
     )
 
     def _run():

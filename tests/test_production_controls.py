@@ -82,6 +82,38 @@ def test_authenticated_vision_api_queues_one_snapshot_request():
         assert calls == ["request"]
 
 
+def test_speaker_enrollment_requires_a_label_and_calls_explicit_callback():
+    saved = []
+    app = create_app(
+        Broadcaster(),
+        api_token=TOKEN,
+        require_auth=True,
+        allowed_hosts=["testserver"],
+        speaker_enroll_callback=lambda person_id: (
+            saved.append(person_id) or {"person_id": person_id, "model_tag": "c512"}
+        ),
+    )
+    with TestClient(app) as client:
+        assert client.post("/api/speakers/enroll").status_code == 401
+        headers = {"Authorization": f"Bearer {TOKEN}"}
+        assert client.post(
+            "/api/speakers/enroll", headers=headers, json={}
+        ).status_code == 422
+        response = client.post(
+            "/api/speakers/enroll",
+            headers=headers,
+            json={"person_id": "Alice"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "enrolled": True,
+        "person_id": "Alice",
+        "model_tag": "c512",
+    }
+    assert saved == ["Alice"]
+
+
 def test_websocket_requires_token_and_accepts_bounded_ptt_messages():
     client, _ = _client()
     with client:

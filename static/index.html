@@ -137,6 +137,14 @@ body.resizing iframe,body.resizing img{pointer-events:none}
 .speaker-select:disabled{color:var(--dim);opacity:.7}
 .speaker-status{color:var(--accent);font-size:.85rem;white-space:nowrap}
 .speaker-status.err{color:var(--danger)}
+.enroll-route{display:grid;grid-template-columns:auto minmax(80px,1fr) auto;align-items:center;gap:8px;padding:2px 16px 12px;font-size:.9rem}
+.enroll-route label{color:var(--dim);white-space:nowrap}
+.speaker-person-input{min-width:0;width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 10px;font:inherit}
+.speaker-enroll-btn{padding:7px 10px;border:1px solid var(--accent-dim);border-radius:6px;background:#1a3d00;color:var(--accent);cursor:pointer;font:inherit;font-weight:600;font-size:.85rem;white-space:nowrap}
+.speaker-enroll-btn:hover:not(:disabled){background:#254f00}
+.speaker-enroll-btn:disabled{cursor:not-allowed;opacity:.55}
+.speaker-enroll-status{grid-column:2/-1;min-width:0;color:var(--dim);font-size:.82rem;overflow-wrap:anywhere}
+.speaker-enroll-status.err{color:var(--danger)}
 .volume-route{display:grid;grid-template-columns:auto 34px minmax(90px,1fr) 50px 34px;align-items:center;gap:10px;padding:2px 16px 13px;font-size:.9rem}
 .volume-btn{height:32px;border:1px solid var(--border);border-radius:6px;background:#21262d;color:var(--text);cursor:pointer;font:600 1.05rem/1 inherit}
 .volume-btn:hover:not(:disabled){border-color:#58a6ff;background:#30363d}
@@ -309,6 +317,12 @@ body.resizing iframe,body.resizing img{pointer-events:none}
         </select>
         <span class="speaker-status" id="speakerStatus"></span>
       </div>
+      <div class="enroll-route">
+        <label for="speakerPerson">Enroll voice</label>
+        <input class="speaker-person-input" id="speakerPerson" type="text" maxlength="64" autocomplete="off" placeholder="person_id" required>
+        <button class="speaker-enroll-btn" id="speakerEnrollBtn" type="button" disabled>Save last voice</button>
+        <span class="speaker-enroll-status" id="speakerEnrollStatus" role="status" aria-live="polite"></span>
+      </div>
       <div class="volume-route">
         <label for="speakerVolume">Volume</label>
         <button class="volume-btn" id="volumeDown" type="button" aria-label="Decrease speaker volume" disabled>&minus;</button>
@@ -374,6 +388,7 @@ body.resizing iframe,body.resizing img{pointer-events:none}
       $('connStatus').innerHTML = '<span class="conn-dot"></span> Connected';
       if(reconnectTimer){ clearTimeout(reconnectTimer); reconnectTimer = null; }
       $('visionBtn').disabled = false;
+      updateEnrollButton();
     };
     ws.onclose = () => {
       $('connStatus').className = 'conn-status err';
@@ -384,6 +399,7 @@ body.resizing iframe,body.resizing img{pointer-events:none}
       renderPipelineStatus();
       $('pttBtn').disabled = true;
       $('visionBtn').disabled = true;
+      $('speakerEnrollBtn').disabled = true;
       $('pttBtn').className = 'ptt-btn live';
       $('pttBtn').title = 'Waiting for microphone state';
       $('pttLabel').textContent = 'Connecting...';
@@ -409,6 +425,10 @@ body.resizing iframe,body.resizing img{pointer-events:none}
         case 'info':         onInfo(msg); break;
         case 'ptt_state':    onPttState(msg); break;
         case 'speaker_state':onSpeakerState(msg); break;
+        case 'speaker_enrolled':
+          $('speakerEnrollStatus').textContent = `Saved voice for ${msg.person_id}.`;
+          $('speakerEnrollStatus').className = 'speaker-enroll-status';
+          break;
         case 'vision_request_queued':
           $('visionBtn').textContent = 'Snapshot queued';
           setTimeout(() => { $('visionBtn').textContent = 'Look now'; }, 1800);
@@ -579,7 +599,8 @@ body.resizing iframe,body.resizing img{pointer-events:none}
     const div = document.createElement('div');
     div.className = 'msg user';
     div.innerHTML = `<div class="content">${esc(msg.text)}</div>`
-      + `<div class="meta">${msg.stt_time ? 'STT '+msg.stt_time.toFixed(1)+'s' : ''}`
+      + `<div class="meta">Speaker: ${esc(msg.speaker_id || 'unknown')}`
+      + `${msg.stt_time ? ' \u00b7 STT '+msg.stt_time.toFixed(1)+'s' : ''}`
       + `${msg.duration ? ' \u00b7 '+msg.duration.toFixed(1)+'s' : ''}</div>`;
     $('messages').appendChild(div);
     scrollChat();
@@ -747,6 +768,37 @@ body.resizing iframe,body.resizing img{pointer-events:none}
         $('visionBtn').textContent = 'Look now';
       }
     }, 5000);
+  });
+
+  function updateEnrollButton(){
+    $('speakerEnrollBtn').disabled = !ws || ws.readyState !== WebSocket.OPEN
+      || !$('speakerPerson').value.trim();
+  }
+  $('speakerPerson').addEventListener('input', updateEnrollButton);
+  $('speakerEnrollBtn').addEventListener('click', async function(){
+    const personId = $('speakerPerson').value.trim();
+    if(!personId) return;
+    this.disabled = true;
+    $('speakerEnrollStatus').textContent = 'Saving the last buffered voice clip...';
+    $('speakerEnrollStatus').className = 'speaker-enroll-status';
+    const headers = {'Content-Type':'application/json'};
+    if(apiToken) headers.Authorization = `Bearer ${apiToken}`;
+    try{
+      const response = await fetch('/api/speakers/enroll', {
+        method:'POST',
+        headers,
+        body:JSON.stringify({person_id:personId})
+      });
+      const result = await response.json();
+      if(!response.ok) throw new Error(result.detail || 'Enrollment failed');
+      $('speakerEnrollStatus').textContent = `Saved voice for ${result.person_id}.`;
+      $('speakerEnrollStatus').className = 'speaker-enroll-status';
+    }catch(error){
+      $('speakerEnrollStatus').textContent = error.message || 'Enrollment failed';
+      $('speakerEnrollStatus').className = 'speaker-enroll-status err';
+    }finally{
+      updateEnrollButton();
+    }
   });
 
   $('speakerSelect').addEventListener('change', function(){

@@ -68,6 +68,20 @@ face_recognition:
   greeting_cooldown_mins: 30
   inject_context: true
 
+# The local ONNX model file is installed separately; missing assets do not
+# disable the Whisper/Gemma/Kokoro pipeline. Enrollment is explicit via the UI.
+wespeaker:
+  enabled: true
+  provider: "cpu"
+  model_variant: "c512"
+  model_path: "models/voxceleb_ECAPA512.onnx"
+  sample_rate: 16000
+  num_mel_bins: 80
+  embedding_dim: 192
+  cosine_threshold: 0.65
+  collection_name: "speaker_voices"
+  model_tag: "wespeaker-ecapa512-v1"
+
 guardrails:
   max_chars: 1400
   max_words: 200

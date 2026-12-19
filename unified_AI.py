@@ -46,6 +46,7 @@ from app.stt import STT
 from app.tts import create_tts
 from app.vision_capture import capture_frames_for_vlm
 from app.web import Broadcaster, start_web_server
+from app.wespeaker import UNKNOWN_SPEAKER, WeSpeaker
 
 console = Console()
 
@@ -94,12 +95,19 @@ def _augment_with_visual_context(prompt: str, names: tuple[str, ...]) -> str:
     )
 
 
-def _rag_queries(text: str, topic_triggers: dict[str, list[str]]) -> list[str]:
+def _rag_queries(
+    text: str,
+    topic_triggers: dict[str, list[str]],
+    speaker_id: str = UNKNOWN_SPEAKER,
+) -> list[str]:
     normalized = re.sub(r"[^\w\s']", " ", text.lower())
     normalized = " ".join(normalized.split())
     queries: list[str] = []
     if normalized not in _FILLER_ONLY and len(normalized.split()) > 1:
         queries.append(text.strip())
+
+    if speaker_id and speaker_id != UNKNOWN_SPEAKER:
+        queries.append(speaker_id)
 
     for topic, triggers in topic_triggers.items():
         if any(
@@ -114,10 +122,11 @@ def _augment_with_rag(
     text: str,
     retriever: Optional[RAGRetriever],
     topic_triggers: dict[str, list[str]],
+    speaker_id: str = UNKNOWN_SPEAKER,
 ) -> tuple[str, int]:
     if retriever is None:
         return text, 0
-    queries = _rag_queries(text, topic_triggers)
+    queries = _rag_queries(text, topic_triggers, speaker_id)
     if not queries:
         return text, 0
 
@@ -215,6 +224,7 @@ def _respond(
     speaking_mover: Optional[SpeakingMovementController],
     history: ConversationHistory,
     rag: Optional[RAGRetriever],
+    speaker_recognizer: Optional[WeSpeaker],
     broadcaster: Broadcaster,
     audit: AuditLogger,
 ) -> None:
@@ -222,11 +232,23 @@ def _respond(
     mic.pause()
     text = request.text.strip()
     dt_stt = 0.0
+    speaker_id = UNKNOWN_SPEAKER
     if request.audio is not None:
+        if speaker_recognizer is not None:
+            speaker_recognizer.remember_audio(request.audio)
         started = time.perf_counter()
         result = stt.transcribe(request.audio, sample_rate=SAMPLE_RATE)
         dt_stt = time.perf_counter() - started
         text = result.get("text", "").strip()
+        if speaker_recognizer is not None:
+            try:
+                speaker_id = speaker_recognizer.identify(request.audio)
+            except Exception as exc:
+                audit.write("speaker_recognition_failed", error=str(exc))
+                console.print(
+                    f"[yellow]WeSpeaker recognition failed: {exc}[/yellow]",
+                    file=sys.stderr,
+                )
         if not text:
             message = result.get("error", "speech was not recognized")
             print(f"STT produced no text: {message}", file=sys.stderr, flush=True)
@@ -263,6 +285,7 @@ def _respond(
         broadcaster.send({
             "type": "transcript",
             "text": text,
+            "speaker_id": speaker_id,
             "stt_time": round(dt_stt, 2) if dt_stt else None,
             "duration": None,
         })
@@ -272,7 +295,7 @@ def _respond(
         prompt, retrieved_count = text, 0
     else:
         prompt, retrieved_count = _augment_with_rag(
-            text, rag, config.rag.topic_triggers
+            text, rag, config.rag.topic_triggers, speaker_id=speaker_id
         )
     if config.face_recognition.inject_context and tracker is not None:
         prompt = _augment_with_visual_context(
@@ -403,6 +426,7 @@ def main() -> None:
     camera = None
     mic = None
     stt = None
+    speaker_recognizer = None
     llm = None
     tts = None
     face_detector = None
@@ -601,6 +625,37 @@ def main() -> None:
         )
         silero = load_silero(console)
 
+        if config.wespeaker.enabled:
+            repo_root = Path(__file__).resolve().parent
+            model_path = Path(config.wespeaker.model_path).expanduser()
+            if not model_path.is_absolute():
+                model_path = repo_root / model_path
+            speaker_recognizer = WeSpeaker(
+                enabled=config.wespeaker.enabled,
+                provider=config.wespeaker.provider,
+                model_variant=config.wespeaker.model_variant,
+                model_path=str(model_path),
+                sample_rate=config.wespeaker.sample_rate,
+                num_mel_bins=config.wespeaker.num_mel_bins,
+                embedding_dim=config.wespeaker.embedding_dim,
+                cosine_threshold=config.wespeaker.cosine_threshold,
+                collection_name=config.wespeaker.collection_name,
+                model_tag=config.wespeaker.model_tag,
+                persist_dir=config.rag.persist_dir,
+            )
+            try:
+                speaker_recognizer.load()
+                console.print(
+                    f"  WeSpeaker: {config.wespeaker.model_variant} "
+                    f"({config.wespeaker.provider}, {config.wespeaker.model_tag})"
+                )
+            except Exception as exc:
+                audit.write("speaker_recognition_unavailable", error=str(exc))
+                console.print(
+                    f"  [yellow]WeSpeaker unavailable; speakers remain "
+                    f"unknown: {exc}[/yellow]"
+                )
+
         llm = LLM(
             model=config.llm.model,
             base_url=config.llm.base_url,
@@ -672,6 +727,9 @@ def main() -> None:
                 "camera": camera.health_check(),
                 "microphone": mic is not None,
                 "stt": stt.health_check(),
+                "speaker_recognition": bool(
+                    speaker_recognizer and speaker_recognizer.health_check()
+                ),
                 "vlm": llm.health_check(),
                 "tts": tts.health_check(),
                 "rag": rag is not None,
@@ -687,6 +745,11 @@ def main() -> None:
             max_clients=config.web.max_clients,
             audit_logger=audit,
             vision_request_callback=enqueue_vision_request,
+            speaker_enroll_callback=(
+                speaker_recognizer.enroll_last
+                if speaker_recognizer is not None
+                else None
+            ),
         )
         threading.Thread(
             target=_frame_broadcast_thread,
@@ -738,6 +801,7 @@ def main() -> None:
                         speaking_mover=speaking_mover,
                         history=history,
                         rag=rag,
+                        speaker_recognizer=speaker_recognizer,
                         broadcaster=broadcaster,
                         audit=audit,
                     )
@@ -827,7 +891,9 @@ def main() -> None:
                 reachy.disable_motors()
             except Exception as exc:
                 console.print(f"[yellow]Reachy shutdown failed: {exc}[/yellow]")
-        for component in (stt, llm, tts, face_detector, face_recognition):
+        for component in (
+            stt, speaker_recognizer, llm, tts, face_detector, face_recognition
+        ):
             if component is not None:
                 try:
                     component.unload()
