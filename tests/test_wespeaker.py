@@ -85,13 +85,13 @@ def test_onnx_tensor_names_are_read_from_model_and_embeddings_are_normalized(
     np.testing.assert_allclose(embedding, [0.6, 0.8])
 
 
-def test_unknown_speaker_is_not_saved_and_enrollment_requires_a_clip():
+def test_unknown_speaker_is_not_saved_and_enrollment_requires_a_clip(capsys):
     class Store:
         def __init__(self):
             self.saved = []
 
         def match(self, _tag, _embedding):
-            return "Alice", 0.64
+            return "Alice", 0.64, 1
 
         def save(self, *args):
             self.saved.append(args)
@@ -117,6 +117,13 @@ def test_unknown_speaker_is_not_saved_and_enrollment_requires_a_clip():
     recognizer._store = Store()
 
     assert recognizer.identify(_test_audio()) == "unknown"
+    output = capsys.readouterr().out.splitlines()
+    assert len(output) == 1
+    assert "person_id=unknown" in output[0]
+    assert "cosine_score=0.6400" in output[0]
+    assert "threshold=0.6500" in output[0]
+    assert "model_tag=test-c512" in output[0]
+    assert "model_tag_count=1" in output[0]
     assert recognizer._store.saved == []
 
     with pytest.raises(RuntimeError, match="No voice clip"):
@@ -131,7 +138,7 @@ def test_chroma_voiceprints_are_filtered_by_model_tag(tmp_path):
     store = wespeaker.SpeakerVoiceStore(str(tmp_path), "speaker_voices")
     store.save("Alice", "ecapa512-test", np.array([1.0, 0.0], dtype=np.float32))
 
-    person_id, similarity = store.match(
+    person_id, similarity, model_tag_count = store.match(
         "ecapa512-test", np.array([0.99, 0.01], dtype=np.float32)
     )
     other_model_match = store.match(
@@ -140,7 +147,8 @@ def test_chroma_voiceprints_are_filtered_by_model_tag(tmp_path):
 
     assert person_id == "Alice"
     assert similarity > 0.99
-    assert other_model_match == (None, None)
+    assert model_tag_count == 1
+    assert other_model_match == (None, None, 0)
 
 
 def test_speaker_collection_does_not_change_text_knowledge_collection(tmp_path):

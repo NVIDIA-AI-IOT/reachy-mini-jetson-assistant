@@ -111,9 +111,14 @@ class SpeakerVoiceStore:
 
     def match(
         self, model_tag: str, embedding: np.ndarray
-    ) -> tuple[Optional[str], Optional[float]]:
-        if self._collection.count() == 0:
-            return None, None
+    ) -> tuple[Optional[str], Optional[float], int]:
+        tagged_voices = self._collection.get(
+            where={"model_tag": model_tag},
+            include=["metadatas"],
+        )
+        model_tag_count = len(tagged_voices.get("ids") or [])
+        if model_tag_count == 0:
+            return None, None, 0
         result = self._collection.query(
             query_embeddings=[embedding.tolist()],
             n_results=1,
@@ -123,12 +128,12 @@ class SpeakerVoiceStore:
         metadatas = result.get("metadatas") or [[]]
         distances = result.get("distances") or [[]]
         if not metadatas[0] or not distances[0]:
-            return None, None
+            return None, None, model_tag_count
         metadata = metadatas[0][0] or {}
         person_id = metadata.get("person_id")
         if not isinstance(person_id, str) or not person_id:
-            return None, None
-        return person_id, 1.0 - float(distances[0][0])
+            return None, None, model_tag_count
+        return person_id, 1.0 - float(distances[0][0]), model_tag_count
 
 
 class WeSpeaker:
@@ -252,7 +257,23 @@ class WeSpeaker:
         if self._session is None or self._store is None:
             return UNKNOWN_SPEAKER
         embedding = self._embed(audio)
-        person_id, similarity = self._store.match(self.model_tag, embedding)
+        person_id, similarity, model_tag_count = self._store.match(
+            self.model_tag, embedding
+        )
+        resolved_person_id = (
+            person_id
+            if person_id is not None
+            and similarity is not None
+            and similarity >= self.cosine_threshold
+            else UNKNOWN_SPEAKER
+        )
+        score = f"{similarity:.4f}" if similarity is not None else "n/a"
+        print(
+            f"WeSpeaker match: person_id={resolved_person_id} "
+            f"cosine_score={score} threshold={self.cosine_threshold:.4f} "
+            f"model_tag={self.model_tag} model_tag_count={model_tag_count}",
+            flush=True,
+        )
         if person_id is None or similarity is None:
             return UNKNOWN_SPEAKER
         if similarity < self.cosine_threshold:
