@@ -57,3 +57,11 @@ Adjust the threshold using consented, representative recordings from the
 deployment environment. Re-enrolling a `person_id` under the same model tag
 replaces that person's stored voiceprint. The text knowledge collection and
 Markdown memory files are not modified.
+
+In the unified assistant, RAG treats chunks carrying `person_id` or
+`speaker_id`, `is_personal: true`, `personal: true`, or a personal/private/user
+`memory_type` or `scope` as personal. Those chunks are available only to the
+matching verified speaker; unassigned personal chunks are never included.
+Legacy chunks without personal markers remain general. Rolling conversation
+history is tagged with the recognized `person_id`; unknown speakers receive no
+prior turns, and verified speakers receive only their own turns.

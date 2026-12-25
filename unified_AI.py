@@ -39,7 +39,12 @@ from app.pipeline import (
     vad_loop,
     warmup_stt,
 )
-from app.rag import KnowledgeBase, LlamaCppEmbeddings, RAGRetriever
+from app.rag import (
+    KnowledgeBase,
+    LlamaCppEmbeddings,
+    RAGRetriever,
+    memory_accessible,
+)
 from app.reachy import connect as connect_reachy
 from app.reachy import kill_stale_camera_holders
 from app.stt import STT
@@ -60,6 +65,11 @@ _FILLER_ONLY = {
     "ok", "okay", "yeah", "yep", "yes", "no", "right", "sure",
     "thanks", "thank you", "got it", "all right",
 }
+_SPEAKER_IDENTITY_PROMPT = (
+    "If the current speaker is unknown or unverified, never assume their "
+    "identity from names or personal details in memory or chat history; ask "
+    "who is speaking if needed."
+)
 
 
 @dataclass(frozen=True)
@@ -95,6 +105,16 @@ def _augment_with_visual_context(prompt: str, names: tuple[str, ...]) -> str:
     )
 
 
+def _visible_names_for_speaker(
+    speaker_id: str, names: tuple[str, ...]
+) -> tuple[str, ...]:
+    if not speaker_id or speaker_id == UNKNOWN_SPEAKER:
+        return ()
+    return tuple(
+        name for name in names if name.casefold() == speaker_id.casefold()
+    )
+
+
 def _rag_queries(
     text: str,
     topic_triggers: dict[str, list[str]],
@@ -126,11 +146,32 @@ def _augment_with_rag(
 ) -> tuple[str, int]:
     if retriever is None:
         return text, 0
+    verified_person_id = (
+        speaker_id.strip()
+        if isinstance(speaker_id, str)
+        and speaker_id.strip()
+        and speaker_id.strip() != UNKNOWN_SPEAKER
+        else None
+    )
+    allow_personal_memory = verified_person_id is not None
     queries = _rag_queries(text, topic_triggers, speaker_id)
     if not queries:
         return text, 0
 
-    documents = retriever.retrieve(queries)
+    documents = retriever.retrieve(
+        queries,
+        person_id=verified_person_id,
+        allow_personal_memory=allow_personal_memory,
+    )
+    documents = [
+        document
+        for document in documents
+        if memory_accessible(
+            document.get("metadata"),
+            person_id=verified_person_id,
+            allow_personal_memory=allow_personal_memory,
+        )
+    ]
     if not documents:
         return text, 0
     notes = "\n\n".join(
@@ -299,7 +340,10 @@ def _respond(
         )
     if config.face_recognition.inject_context and tracker is not None:
         prompt = _augment_with_visual_context(
-            prompt, tracker.visible_recognized_names
+            prompt,
+            _visible_names_for_speaker(
+                speaker_id, tracker.visible_recognized_names
+            ),
         )
     audit.write(
         "rag_retrieval",
@@ -333,10 +377,12 @@ def _respond(
     try:
         for chunk_data in llm.generate_stream(
             prompt=prompt,
-            system_prompt=config.vision.system_prompt,
+            system_prompt=(
+                f"{config.vision.system_prompt}\n{_SPEAKER_IDENTITY_PROMPT}"
+            ),
             max_tokens=config.llm.max_tokens,
             images_b64=frames or None,
-            history=history.messages() or None,
+            history=history.messages(person_id=speaker_id) or None,
         ):
             content, _metadata = (
                 chunk_data if isinstance(chunk_data, tuple) else (chunk_data, {})
@@ -371,7 +417,7 @@ def _respond(
     if not response_text:
         raise RuntimeError("local model returned no response")
     if not request.greeting_name:
-        history.add_turn(text, response_text)
+        history.add_turn(text, response_text, person_id=speaker_id)
         audit.write("conversation_history_updated", turns=history.turn_count)
     print()
     if first_token_at is not None:

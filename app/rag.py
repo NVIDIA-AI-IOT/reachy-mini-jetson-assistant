@@ -26,6 +26,37 @@ from chromadb.config import Settings
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 
 
+def memory_accessible(
+    metadata: Optional[dict],
+    *,
+    person_id: Optional[str],
+    allow_personal_memory: bool,
+) -> bool:
+    """Keep legacy unmarked chunks general; strictly scope marked personal chunks."""
+    metadata = metadata or {}
+    has_owner = "person_id" in metadata or "speaker_id" in metadata
+    owner = metadata.get("person_id")
+    if owner is None:
+        owner = metadata.get("speaker_id")
+    memory_type = str(metadata.get("memory_type", "")).strip().lower()
+    scope = str(metadata.get("scope", "")).strip().lower()
+    is_personal = (
+        has_owner
+        or metadata.get("is_personal") is True
+        or metadata.get("personal") is True
+        or memory_type in {"personal", "private", "user"}
+        or scope in {"personal", "private", "user"}
+    )
+    if not is_personal:
+        return True
+    return bool(
+        allow_personal_memory
+        and person_id
+        and person_id != "unknown"
+        and owner == person_id
+    )
+
+
 # ── Embedding functions ───────────────────────────────────────────
 
 class LlamaCppEmbeddings(EmbeddingFunction):
@@ -245,9 +276,14 @@ class RAGRetriever:
         )
 
     def retrieve(
-        self, queries: List[str], n_results: Optional[int] = None
+        self,
+        queries: List[str],
+        n_results: Optional[int] = None,
+        *,
+        person_id: Optional[str] = None,
+        allow_personal_memory: Optional[bool] = None,
     ) -> List[dict]:
-        """Search multiple focused queries and return unique, thresholded chunks."""
+        """Search multiple queries, optionally isolating personal memory by speaker."""
         limit = n_results or self.n_results
         max_distance = 2 - self.min_relevance * 2
         selected: dict[tuple[str, str], dict] = {}
@@ -256,6 +292,12 @@ class RAGRetriever:
                 if document.get("distance", 2) >= max_distance:
                     continue
                 metadata = document.get("metadata") or {}
+                if allow_personal_memory is not None and not memory_accessible(
+                    metadata,
+                    person_id=person_id,
+                    allow_personal_memory=allow_personal_memory,
+                ):
+                    continue
                 key = (
                     str(metadata.get("source", "")),
                     str(metadata.get("chunk", "")),
