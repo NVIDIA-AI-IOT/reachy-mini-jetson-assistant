@@ -17,6 +17,7 @@
 
 import os
 import hashlib
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -24,6 +25,37 @@ import httpx
 import chromadb
 from chromadb.config import Settings
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
+
+
+def memory_accessible(
+    metadata: Optional[dict],
+    *,
+    person_id: Optional[str],
+    allow_personal_memory: bool,
+) -> bool:
+    """Keep legacy unmarked chunks general; strictly scope marked personal chunks."""
+    metadata = metadata or {}
+    has_owner = "person_id" in metadata or "speaker_id" in metadata
+    owner = metadata.get("person_id")
+    if owner is None:
+        owner = metadata.get("speaker_id")
+    memory_type = str(metadata.get("memory_type", "")).strip().lower()
+    scope = str(metadata.get("scope", "")).strip().lower()
+    is_personal = (
+        has_owner
+        or metadata.get("is_personal") is True
+        or metadata.get("personal") is True
+        or memory_type in {"personal", "private", "user"}
+        or scope in {"personal", "private", "user"}
+    )
+    if not is_personal:
+        return True
+    return bool(
+        allow_personal_memory
+        and person_id
+        and person_id != "unknown"
+        and owner == person_id
+    )
 
 
 # ── Embedding functions ───────────────────────────────────────────
@@ -35,22 +67,6 @@ class LlamaCppEmbeddings(EmbeddingFunction):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
-        self._dim: Optional[int] = None
-
-    def _dimension(self) -> int:
-        if self._dim:
-            return self._dim
-        try:
-            with httpx.Client(timeout=10.0) as c:
-                r = c.post(f"{self.base_url}/v1/embeddings", json={"model": self.model, "input": "dim"})
-                if r.status_code == 200:
-                    vec = (r.json().get("data") or [{}])[0].get("embedding", [])
-                    if vec:
-                        self._dim = len(vec)
-                        return self._dim
-        except Exception:
-            pass
-        return 384
 
     def __call__(self, input: Documents) -> Embeddings:
         if not input:
@@ -58,18 +74,18 @@ class LlamaCppEmbeddings(EmbeddingFunction):
         out = []
         with httpx.Client(timeout=self.timeout) as c:
             for text in input:
-                try:
-                    r = c.post(f"{self.base_url}/v1/embeddings", json={"model": self.model, "input": text})
-                    if r.status_code == 200:
-                        items = r.json().get("data") or []
-                        vec = items[0].get("embedding", []) if items else []
-                        if self._dim is None and vec:
-                            self._dim = len(vec)
-                        out.append(vec)
-                    else:
-                        out.append([0.0] * self._dimension())
-                except Exception:
-                    out.append([0.0] * self._dimension())
+                response = c.post(
+                    f"{self.base_url}/v1/embeddings",
+                    json={"model": self.model, "input": text},
+                )
+                response.raise_for_status()
+                items = response.json().get("data") or []
+                vector = items[0].get("embedding", []) if items else []
+                if not vector or not all(isinstance(value, (int, float)) for value in vector):
+                    raise RuntimeError(
+                        f"Embedding server {self.base_url} returned no valid vector"
+                    )
+                out.append(vector)
         return out
 
 
@@ -148,28 +164,41 @@ class KnowledgeBase:
         if not doc_id:
             doc_id = hashlib.md5(text.encode()).hexdigest()[:12]
         chunks = self._chunk(text)
-        self._collection.add(
+        recorded_at = int(time.time())
+        self._collection.upsert(
             documents=chunks,
             ids=[f"{doc_id}_{i}" for i in range(len(chunks))],
-            metadatas=[{"source": doc_id, "chunk": i, **(metadata or {})} for i in range(len(chunks))],
+            metadatas=[
+                {
+                    "source": doc_id,
+                    "chunk": i,
+                    **(metadata or {}),
+                    "timestamp": recorded_at,
+                }
+                for i in range(len(chunks))
+            ],
         )
         return len(chunks)
 
-    def add_file(self, file_path: str) -> int:
+    def add_file(self, file_path: str, doc_id: Optional[str] = None) -> int:
         p = Path(file_path)
-        return self.add_document(p.read_text(encoding="utf-8"), {"filename": p.name, "path": str(p)}, p.stem)
+        return self.add_document(
+            p.read_text(encoding="utf-8"),
+            {"filename": p.name, "path": str(p)},
+            doc_id or p.stem,
+        )
 
     def add_directory(self, dir_path: str, extensions: List[str] = None) -> int:
         exts = extensions or [".txt", ".md", ".py", ".json"]
         total = 0
-        for f in Path(dir_path).rglob("*"):
+        root = Path(dir_path)
+        for f in root.rglob("*"):
             if f.is_file() and f.suffix in exts:
-                try:
-                    n = self.add_file(str(f))
-                    total += n
-                    print(f"  Added: {f.name} ({n} chunks)")
-                except Exception as e:
-                    print(f"  Error: {f.name}: {e}")
+                relative_path = f.relative_to(root).as_posix()
+                doc_id = hashlib.sha256(relative_path.encode()).hexdigest()[:16]
+                n = self.add_file(str(f), doc_id=doc_id)
+                total += n
+                print(f"  Added: {relative_path} ({n} chunks)")
         return total
 
     def sync_directory(self, dir_path: str, extensions: List[str] = None) -> tuple[int, bool]:
@@ -179,9 +208,9 @@ class KnowledgeBase:
         hash_file = Path(self._persist_dir) / ".kb_hash"
 
         files = sorted(f for f in d.rglob("*") if f.is_file() and f.suffix in exts)
-        h = hashlib.md5()
+        h = hashlib.sha256()
         for f in files:
-            h.update(f.name.encode())
+            h.update(f.relative_to(d).as_posix().encode())
             h.update(f.read_bytes())
         current_hash = h.hexdigest()
 
@@ -255,3 +284,34 @@ class RAGRetriever:
             "If the context does not answer the question, say you do not know.\n\n"
             f"Question: {query}"
         )
+
+    def retrieve(
+        self,
+        queries: List[str],
+        n_results: Optional[int] = None,
+        *,
+        person_id: Optional[str] = None,
+        allow_personal_memory: Optional[bool] = None,
+    ) -> List[dict]:
+        """Search multiple queries, optionally isolating personal memory by speaker."""
+        limit = n_results or self.n_results
+        max_distance = 2 - self.min_relevance * 2
+        selected: dict[tuple[str, str], dict] = {}
+        for query in dict.fromkeys(q.strip() for q in queries if q.strip()):
+            for document in self.kb.search(query, n_results=limit):
+                if document.get("distance", 2) >= max_distance:
+                    continue
+                metadata = document.get("metadata") or {}
+                if allow_personal_memory is not None and not memory_accessible(
+                    metadata,
+                    person_id=person_id,
+                    allow_personal_memory=allow_personal_memory,
+                ):
+                    continue
+                key = (
+                    str(metadata.get("source", "")),
+                    str(metadata.get("chunk", "")),
+                )
+                if key not in selected or document["distance"] < selected[key]["distance"]:
+                    selected[key] = document
+        return sorted(selected.values(), key=lambda document: document["distance"])[:limit]

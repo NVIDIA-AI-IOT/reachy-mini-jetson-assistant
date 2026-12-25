@@ -35,13 +35,19 @@ drifts outside a wider reacquire zone. This keeps VLM captures stable and
 prevents head/body hunting around detector jitter.
 """
 
+from __future__ import annotations
+
 import threading
 import time
-from typing import Optional
+from contextlib import nullcontext
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable, Optional
 
 from app.camera import Camera
-from app.face_detector import FaceBox, FaceDetector
-from app.movement_manager import MovementManager
+from app.face_detector import FaceBox, FaceDetector, _pick_best_face
+
+if TYPE_CHECKING:
+    from app.movement_manager import MovementManager
 
 # Per-frame correction = gain * normalized_error. The loop is closed
 # (re-measured every frame) so these only set responsiveness, not a
@@ -54,6 +60,27 @@ _PITCH_MAX = 18.0         # head pitch travel limit (deg)
 
 def _clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else hi if v > hi else v
+
+
+@dataclass
+class _IdentityTrack:
+    box: FaceBox
+    candidate: Optional[str] = None
+    hits: int = 0
+    name: str = "Unknown"
+    entered_when_empty: bool = False
+    greeting_sent: bool = False
+
+
+def _intersection_over_union(left: FaceBox, right: FaceBox) -> float:
+    x1, y1 = max(left[0], right[0]), max(left[1], right[1])
+    x2, y2 = min(left[2], right[2]), min(left[3], right[3])
+    intersection = max(0, x2 - x1) * max(0, y2 - y1)
+    if intersection == 0:
+        return 0.0
+    left_area = max(0, left[2] - left[0]) * max(0, left[3] - left[1])
+    right_area = max(0, right[2] - right[0]) * max(0, right[3] - right[1])
+    return intersection / max(left_area + right_area - intersection, 1)
 
 
 class FaceTracker:
@@ -118,6 +145,13 @@ class FaceTracker:
         scan_enabled: bool = True,
         scan_body_range_deg: float = 90.0,
         scan_speed_deg_per_sec: float = 35.0,
+        recognizer=None,
+        recognition_check_interval_secs: float = 2.5,
+        recognition_confirm_hits: int = 2,
+        recognition_busy: Optional[Callable[[], bool]] = None,
+        recognition_lock=None,
+        greeting_cooldown_secs: float = 1800.0,
+        on_greeting: Optional[Callable[[str], bool]] = None,
     ):
         self._camera = camera
         self._detector = detector
@@ -146,6 +180,20 @@ class FaceTracker:
         self._scan_enabled = scan_enabled
         self._scan_body_range = scan_body_range_deg
         self._scan_speed = scan_speed_deg_per_sec
+        self._recognizer = recognizer
+        self._recognition_interval = max(0.1, recognition_check_interval_secs)
+        self._recognition_confirm_hits = max(1, recognition_confirm_hits)
+        self._recognition_busy = recognition_busy or (lambda: False)
+        self._recognition_lock = recognition_lock
+        self._greeting_cooldown = max(0.0, greeting_cooldown_secs)
+        self._on_greeting = on_greeting
+        self._identity_tracks: list[_IdentityTrack] = []
+        self._presence_active = False
+        self._no_face_since: Optional[float] = None
+        self._recognition_pending_entry = False
+        self._last_recognition_time = 0.0
+        self._last_greeted: dict[str, float] = {}
+        self._visible_names: tuple[str, ...] = ()
         # With invert_body=True, a face to the right (err_x > 0) commands
         # negative body_yaw. That matches the measured behavior on this unit.
         self._body_sign = 1.0 if not invert_body else -1.0
@@ -241,6 +289,16 @@ class FaceTracker:
             return self._last_face_box
 
     @property
+    def visible_recognized_names(self) -> tuple[str, ...]:
+        with self._state_lock:
+            return self._visible_names
+
+    @property
+    def last_greeted(self) -> dict[str, float]:
+        with self._state_lock:
+            return dict(self._last_greeted)
+
+    @property
     def target_yaw_deg(self) -> float:
         return self._yaw
 
@@ -279,11 +337,23 @@ class FaceTracker:
     def _tick(self) -> None:
         frame = self._camera.read_raw_live()
         if frame is None:
+            if self._recognizer is not None:
+                self._handle_recognition_no_faces(time.monotonic())
             self._tracking_active = False
             return
 
-        box = self._detector.detect(frame)
         now = time.monotonic()
+        if self._recognizer is not None:
+            faces = self._detector.detect_all(frame)
+            if faces is None or len(faces) == 0:
+                faces = []
+                self._handle_recognition_no_faces(now)
+            else:
+                self._no_face_since = None
+                self._update_recognition(frame, faces, now)
+            box = _pick_best_face(faces)
+        else:
+            box = self._detector.detect(frame)
 
         if box is not None:
             self._last_face_time = now
@@ -306,6 +376,149 @@ class FaceTracker:
         self._tracking_active = False
         if self._motion_enabled and not self._motion_frozen:
             self._handle_face_lost(now)
+
+    def _clear_recognition_presence(self) -> None:
+        self._presence_active = False
+        self._no_face_since = None
+        self._recognition_pending_entry = False
+        self._identity_tracks = []
+        with self._state_lock:
+            self._visible_names = ()
+
+    def _handle_recognition_no_faces(self, now: float) -> None:
+        with self._state_lock:
+            self._visible_names = ()
+        if not self._presence_active:
+            return
+        if self._no_face_since is None:
+            self._no_face_since = now
+        if now - self._no_face_since >= self._face_lost_delay:
+            self._clear_recognition_presence()
+
+    def _update_recognition(self, frame, faces, now: float) -> None:
+        rows = list(faces)
+        if not rows:
+            return
+
+        entered_when_empty = not self._presence_active
+        if entered_when_empty:
+            self._recognition_pending_entry = True
+        self._presence_active = True
+        self._identity_tracks = self._associate_identity_tracks(
+            rows, entered_when_empty
+        )
+        self._refresh_visible_names()
+
+        due = (
+            self._recognition_pending_entry
+            or now - self._last_recognition_time >= self._recognition_interval
+        )
+        if not due:
+            return
+
+        lock_context = (
+            self._recognition_lock
+            if self._recognition_lock is not None
+            else nullcontext()
+        )
+        with lock_context:
+            if self._recognition_busy():
+                return
+            try:
+                identities = self._recognizer.identify_faces(frame, faces)
+            except Exception as exc:
+                print(f"FaceTracker: SFace check failed: {exc}")
+                self._last_recognition_time = now
+                self._recognition_pending_entry = False
+                return
+        identities = list(identities[:len(self._identity_tracks)])
+        identities.extend([None] * (len(self._identity_tracks) - len(identities)))
+        self._last_recognition_time = now
+        self._recognition_pending_entry = False
+        greetings: list[_IdentityTrack] = []
+        for track, identity in zip(self._identity_tracks, identities):
+            if identity is None:
+                track.candidate = None
+                track.hits = 0
+                track.name = "Unknown"
+                continue
+            if track.candidate == identity:
+                track.hits += 1
+            else:
+                track.candidate = identity
+                track.hits = 1
+                track.name = "Unknown"
+            if track.hits >= self._recognition_confirm_hits:
+                track.name = identity
+                if track.entered_when_empty and not track.greeting_sent:
+                    greetings.append(track)
+
+        self._refresh_visible_names()
+
+        for track in greetings:
+            name = track.name
+            if name == "Unknown":
+                continue
+            with self._state_lock:
+                last_greeted = self._last_greeted.get(name, float("-inf"))
+            if now - last_greeted < self._greeting_cooldown:
+                track.greeting_sent = True
+                continue
+            try:
+                queued = self._on_greeting is not None and self._on_greeting(name)
+            except Exception as exc:
+                print(f"FaceTracker: greeting request failed: {exc}")
+                queued = False
+            if queued:
+                with self._state_lock:
+                    self._last_greeted[name] = now
+                track.greeting_sent = True
+
+    def _refresh_visible_names(self) -> None:
+        names = tuple(dict.fromkeys(
+            track.name
+            for track in self._identity_tracks
+            if track.name != "Unknown"
+        ))
+        with self._state_lock:
+            self._visible_names = names
+
+    def _associate_identity_tracks(
+        self, faces, entered_when_empty: bool
+    ) -> list[_IdentityTrack]:
+        boxes = [
+            (
+                int(row[0]),
+                int(row[1]),
+                int(row[0] + row[2]),
+                int(row[1] + row[3]),
+            )
+            for row in faces
+        ]
+        matches = []
+        for new_index, box in enumerate(boxes):
+            for old_index, track in enumerate(self._identity_tracks):
+                overlap = _intersection_over_union(box, track.box)
+                if overlap >= 0.1:
+                    matches.append((overlap, new_index, old_index))
+        matches.sort(reverse=True)
+
+        assigned_new: dict[int, _IdentityTrack] = {}
+        assigned_old: set[int] = set()
+        for _overlap, new_index, old_index in matches:
+            if new_index in assigned_new or old_index in assigned_old:
+                continue
+            track = self._identity_tracks[old_index]
+            track.box = boxes[new_index]
+            assigned_new[new_index] = track
+            assigned_old.add(old_index)
+        for index, box in enumerate(boxes):
+            if index not in assigned_new:
+                assigned_new[index] = _IdentityTrack(
+                    box=box,
+                    entered_when_empty=entered_when_empty,
+                )
+        return [assigned_new[index] for index in range(len(boxes))]
 
     def _servo(self, box: FaceBox, frame_shape, *, apply_motion: bool = True) -> None:
         motion_allowed = apply_motion and self._motion_enabled
@@ -594,4 +807,8 @@ class FaceTracker:
             self._centered = False
             self._frame_good = False
             self._stable = False
+            self._visible_names = ()
+        self._presence_active = False
+        self._recognition_pending_entry = False
+        self._identity_tracks = []
         self._manager.reset()

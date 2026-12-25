@@ -145,7 +145,7 @@ matches = []
 for platform_id, platform in manifest.get("platforms", {}).items():
     if (
         platform.get("architecture") == architecture
-        and platform.get("l4t") == l4t
+        and l4t in platform.get("l4t_compatible", [platform.get("l4t")])
         and platform.get("cuda") == cuda
         and platform.get("python") == python
         and platform.get("gpu_family") == family

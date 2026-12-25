@@ -28,6 +28,7 @@ def test_jp72_manifest_is_fail_closed_and_complete():
     platform = next(iter(data["platforms"].values()))
     assert platform["architecture"] == "aarch64"
     assert platform["l4t"] == "39.2.0"
+    assert platform["l4t_compatible"] == ["39.2.0", "39.2.1"]
     assert platform["cuda"] == "13.2"
     assert platform["python"] == "3.12"
     assert platform["gpu_family"] == "orin"

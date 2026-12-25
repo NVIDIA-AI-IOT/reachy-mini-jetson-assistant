@@ -64,3 +64,14 @@ def test_environment_selects_overlay(monkeypatch):
     config = Config.load()
 
     assert config.stt.compute_type == "int8"
+
+
+def test_wespeaker_is_enabled_only_in_agx_profile_by_default():
+    agx = Config.load(platform="agx_orin")
+    orin = Config.load(platform="orin_nano")
+
+    assert agx.wespeaker.enabled is True
+    assert agx.wespeaker.provider == "cpu"
+    assert agx.wespeaker.model_variant == "c512"
+    assert agx.wespeaker.collection_name == "speaker_voices"
+    assert orin.wespeaker.enabled is False
