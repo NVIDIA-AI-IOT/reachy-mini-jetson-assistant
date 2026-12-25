@@ -1,11 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from datetime import datetime
+
 from unified_AI import (
     _SPEAKER_IDENTITY_PROMPT,
     _augment_with_rag,
     _augment_with_visual_context,
+    _current_time_line,
+    _format_memory_chunk,
     _rag_queries,
+    _resolve_relative_dates,
+    _system_prompt_for_turn,
     _visible_names_for_speaker,
     _wants_vision,
 )
@@ -50,6 +56,27 @@ def test_speaker_id_is_added_to_rag_search_queries():
         "Alice",
         "cake",
     ]
+
+
+def test_today_resolves_to_local_date_in_rag_query_and_system_prompt():
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    retriever = FakeRetriever()
+
+    _augment_with_rag(
+        "What is planned today?",
+        retriever,
+        {},
+        now=now,
+    )
+    prompt = _system_prompt_for_turn("Base prompt", now)
+
+    assert today in _resolve_relative_dates("What is planned today?", now)
+    assert len(retriever.queries) == 1
+    assert today in retriever.queries[0]
+    assert today in _rag_queries("today", {}, now=now)[0]
+    assert _current_time_line(now) in prompt
+    assert "Current local date and time:" in prompt
 
 
 def test_topic_retrieval_adds_notes_without_losing_user_question():
@@ -112,6 +139,19 @@ def test_unknown_speaker_identity_guard_is_in_system_prompt():
         "identity from names or personal details in memory or chat history; ask "
         "who is speaking if needed."
     )
+
+
+def test_timestamped_memory_is_prefixed_and_legacy_memory_remains_compatible():
+    timestamp = int(datetime(2026, 12, 25, 3, 4).timestamp())
+
+    assert _format_memory_chunk({
+        "content": "Plan for today.",
+        "metadata": {"timestamp": timestamp},
+    }) == "[2026-12-25 03:04] Plan for today."
+    assert _format_memory_chunk({
+        "content": "Legacy note.",
+        "metadata": {},
+    }) == "Legacy note."
 
 
 def test_visual_context_is_added_only_for_nonempty_recognized_names():

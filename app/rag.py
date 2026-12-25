@@ -17,6 +17,7 @@
 
 import os
 import hashlib
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -163,10 +164,19 @@ class KnowledgeBase:
         if not doc_id:
             doc_id = hashlib.md5(text.encode()).hexdigest()[:12]
         chunks = self._chunk(text)
+        recorded_at = int(time.time())
         self._collection.upsert(
             documents=chunks,
             ids=[f"{doc_id}_{i}" for i in range(len(chunks))],
-            metadatas=[{"source": doc_id, "chunk": i, **(metadata or {})} for i in range(len(chunks))],
+            metadatas=[
+                {
+                    "source": doc_id,
+                    "chunk": i,
+                    **(metadata or {}),
+                    "timestamp": recorded_at,
+                }
+                for i in range(len(chunks))
+            ],
         )
         return len(chunks)
 

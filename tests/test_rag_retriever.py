@@ -99,6 +99,36 @@ def test_retriever_filters_personal_memories_by_verified_speaker(
     assert [document["metadata"]["source"] for document in documents] == expected
 
 
+def test_added_memory_chunks_receive_recorded_timestamp_without_losing_identity(
+    monkeypatch,
+):
+    from app.rag import KnowledgeBase
+
+    class Collection:
+        def upsert(self, **values):
+            self.values = values
+
+    knowledge = KnowledgeBase.__new__(KnowledgeBase)
+    knowledge.chunk_size = 200
+    knowledge.chunk_overlap = 20
+    knowledge._collection = Collection()
+    monkeypatch.setattr("app.rag.time.time", lambda: 1_800_000_000)
+
+    assert knowledge.add_document(
+        "Colin's appointment is 2027-01-02.",
+        metadata={"person_id": "Colin", "is_personal": True},
+        doc_id="colin-plan",
+    ) == 1
+
+    metadata = knowledge._collection.values["metadatas"][0]
+    assert metadata["timestamp"] == 1_800_000_000
+    assert metadata["person_id"] == "Colin"
+    assert metadata["is_personal"] is True
+    assert knowledge._collection.values["documents"] == [
+        "Colin's appointment is 2027-01-02."
+    ]
+
+
 def test_llama_embeddings_fail_instead_of_returning_fake_zero_vectors(monkeypatch):
     class Response:
         def raise_for_status(self):

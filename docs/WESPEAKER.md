@@ -65,3 +65,9 @@ matching verified speaker; unassigned personal chunks are never included.
 Legacy chunks without personal markers remain general. Rolling conversation
 history is tagged with the recognized `person_id`; unknown speakers receive no
 prior turns, and verified speakers receive only their own turns.
+
+The unified assistant adds the current local weekday and date/time to each
+turn's system prompt. Relative `today`, `tomorrow`, and `yesterday` references
+are expanded to local `YYYY-MM-DD` dates for RAG search. Newly indexed memory
+chunks receive an integer Unix `timestamp`; older chunks without one remain
+valid and are shown without a timestamp prefix.

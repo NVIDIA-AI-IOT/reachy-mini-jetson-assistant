@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -115,16 +116,56 @@ def _visible_names_for_speaker(
     )
 
 
+def _current_time_line(now: Optional[datetime] = None) -> str:
+    current = now or datetime.now()
+    return (
+        "Current local date and time: "
+        f"{current.strftime('%A, %Y-%m-%d %H:%M')}"
+    )
+
+
+def _system_prompt_for_turn(
+    system_prompt: str, now: Optional[datetime] = None
+) -> str:
+    current = now or datetime.now()
+    return (
+        f"{system_prompt}\n{_current_time_line(current)}\n"
+        f"{_SPEAKER_IDENTITY_PROMPT}"
+    )
+
+
+def _resolve_relative_dates(
+    text: str, now: Optional[datetime] = None
+) -> str:
+    current_date = (now or datetime.now()).date()
+    offsets = {"yesterday": -1, "today": 0, "tomorrow": 1}
+    resolved = []
+    for match in re.finditer(r"\b(today|tomorrow|yesterday)\b", text, re.IGNORECASE):
+        word = match.group(1).lower()
+        date_text = (current_date + timedelta(days=offsets[word])).isoformat()
+        resolved.append(f"{word}={date_text}")
+    if not resolved:
+        return text
+    suffix = ", ".join(dict.fromkeys(resolved))
+    return f"{text} [resolved local dates: {suffix}]"
+
+
 def _rag_queries(
     text: str,
     topic_triggers: dict[str, list[str]],
     speaker_id: str = UNKNOWN_SPEAKER,
+    now: Optional[datetime] = None,
 ) -> list[str]:
     normalized = re.sub(r"[^\w\s']", " ", text.lower())
     normalized = " ".join(normalized.split())
     queries: list[str] = []
-    if normalized not in _FILLER_ONLY and len(normalized.split()) > 1:
-        queries.append(text.strip())
+    has_relative_date = bool(
+        re.search(r"\b(today|tomorrow|yesterday)\b", text, re.IGNORECASE)
+    )
+    if (
+        normalized not in _FILLER_ONLY and len(normalized.split()) > 1
+    ) or has_relative_date:
+        queries.append(_resolve_relative_dates(text.strip(), now))
 
     if speaker_id and speaker_id != UNKNOWN_SPEAKER:
         queries.append(speaker_id)
@@ -143,6 +184,7 @@ def _augment_with_rag(
     retriever: Optional[RAGRetriever],
     topic_triggers: dict[str, list[str]],
     speaker_id: str = UNKNOWN_SPEAKER,
+    now: Optional[datetime] = None,
 ) -> tuple[str, int]:
     if retriever is None:
         return text, 0
@@ -154,7 +196,7 @@ def _augment_with_rag(
         else None
     )
     allow_personal_memory = verified_person_id is not None
-    queries = _rag_queries(text, topic_triggers, speaker_id)
+    queries = _rag_queries(text, topic_triggers, speaker_id, now)
     if not queries:
         return text, 0
 
@@ -175,7 +217,7 @@ def _augment_with_rag(
     if not documents:
         return text, 0
     notes = "\n\n".join(
-        f"[{index}] {document['content']}"
+        f"[{index}] {_format_memory_chunk(document)}"
         for index, document in enumerate(documents, 1)
     )
     return (
@@ -185,6 +227,19 @@ def _augment_with_rag(
         f"{notes}\n\nUser: {text}",
         len(documents),
     )
+
+
+def _format_memory_chunk(document: dict) -> str:
+    metadata = document.get("metadata") or {}
+    timestamp = metadata.get("timestamp")
+    if isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool):
+        try:
+            stamp = datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
+        except (OSError, OverflowError, ValueError):
+            pass
+        else:
+            return f"[{stamp}] {document['content']}"
+    return document["content"]
 
 
 def _frame_broadcast_thread(
@@ -271,6 +326,7 @@ def _respond(
 ) -> None:
     """Run one voice or explicit Web UI request through the shared pipeline."""
     mic.pause()
+    turn_time = datetime.now()
     text = request.text.strip()
     dt_stt = 0.0
     speaker_id = UNKNOWN_SPEAKER
@@ -336,7 +392,11 @@ def _respond(
         prompt, retrieved_count = text, 0
     else:
         prompt, retrieved_count = _augment_with_rag(
-            text, rag, config.rag.topic_triggers, speaker_id=speaker_id
+            text,
+            rag,
+            config.rag.topic_triggers,
+            speaker_id=speaker_id,
+            now=turn_time,
         )
     if config.face_recognition.inject_context and tracker is not None:
         prompt = _augment_with_visual_context(
@@ -377,8 +437,8 @@ def _respond(
     try:
         for chunk_data in llm.generate_stream(
             prompt=prompt,
-            system_prompt=(
-                f"{config.vision.system_prompt}\n{_SPEAKER_IDENTITY_PROMPT}"
+            system_prompt=_system_prompt_for_turn(
+                config.vision.system_prompt, turn_time
             ),
             max_tokens=config.llm.max_tokens,
             images_b64=frames or None,
